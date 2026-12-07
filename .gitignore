@@ -1,0 +1,15 @@
+# Build output
+/dist/
+/build/
+/target/
+node_modules/
+
+# Local files
+*.log
+.env
+.DS_Store
+Thumbs.db
+
+# Downloaded server images
+*.rootfs.tar.gz
+ubuntu-rootfs.tar.gz
