@@ -87,7 +87,7 @@ jobs:
 
       - name: Free the ports the server needs
         run: |
-          sudo systemctl stop postgresql mysql apache2 2>/dev/null || true
+          sudo systemctl stop mysql apache2 2>/dev/null || true
 
       - name: Run provision.sh
         working-directory: engine/linux

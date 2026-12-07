@@ -46,8 +46,13 @@ sudo -E apt-get install -y \
 
 step "Installing OpenTAKServer $OTS_VERSION"
 mkdir -p "$OTS_DIR/logs"
+# A plain venv: system Python packages (such as a partial zope namespace)
+# can shadow OpenTAKServer's own dependencies.
+if [ -f "$VENV/pyvenv.cfg" ] && grep -q "include-system-site-packages = true" "$VENV/pyvenv.cfg"; then
+  rm -rf "$VENV"
+fi
 if [ ! -x "$VENV/bin/python3" ]; then
-  python3 -m venv --system-site-packages "$VENV"
+  python3 -m venv "$VENV"
 fi
 "$VENV/bin/python3" -m pip install --quiet --upgrade pip setuptools wheel
 "$VENV/bin/python3" -m pip install --quiet "opentakserver==$OTS_VERSION"
@@ -56,9 +61,10 @@ OTS_PKG="$("$VENV/bin/python3" -c 'import os, opentakserver; print(os.path.dirna
 ots_flask() { (cd "$OTS_PKG" && "$VENV/bin/flask" "$@"); }
 
 step "Writing the server configuration"
-ots_flask ots generate-config || true
+ots_flask ots generate-config
 
 step "Setting up the database"
+sudo systemctl enable --now postgresql
 pg() { (cd /tmp && sudo -u postgres psql "$@"); }
 DB_PASSWORD="$(openssl rand -hex 16)"
 if [ "$(pg -tXAc "SELECT 1 FROM pg_roles WHERE rolname='ots'")" = "1" ]; then
@@ -82,7 +88,7 @@ ots_flask db upgrade
 
 step "Creating the certificate authority"
 mkdir -p "$OTS_DIR/ca"
-ots_flask ots create-ca || true
+ots_flask ots create-ca
 if [ ! -f "$CERT" ] || [ ! -f "$KEY" ] || [ ! -f "$CA" ]; then
   echo "Certificate authority files are missing after create-ca." >&2
   exit 1
