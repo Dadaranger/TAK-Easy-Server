@@ -4,7 +4,7 @@ A Windows app that installs and runs a TAK server for a small response team, wit
 
 Download one installer, click through a setup wizard, and end with a running server and a QR code that connects the team's phones.
 
-> **Status: early development.** There is nothing to install yet. The project is at Phase 0, a feasibility test. See [the plan](docs/development-plan.md).
+> **Status: early development.** Phase 1, the install engine, works from PowerShell and is waiting for its first test on a real Windows PC. There is no graphical app yet. See [the plan](docs/development-plan.md).
 
 ## Who it is for
 
@@ -35,9 +35,30 @@ Team devices (ATAK, iTAK, WinTAK) connect over the local network.
 
 After 1.0: federation with a larger TAK Server, remote access, more languages.
 
-## Try the Phase 0 test
+## Try the install engine (Phase 1)
 
-If you are comfortable with PowerShell and want to help test, see [phase0/README.md](phase0/README.md).
+The engine is the part the wizard will sit on. It works from PowerShell today and has not yet been run end to end on Windows, so expect rough edges.
+
+Open PowerShell **as administrator** in the repository folder:
+
+```powershell
+Set-ExecutionPolicy Bypass -Scope Process -Force
+.\engine\tes.ps1 check       # can this PC run it?
+.\engine\tes.ps1 install     # install (may ask for one restart, then run again)
+.\engine\tes.ps1 status      # addresses for the web page and devices
+```
+
+Other commands: `start`, `stop`, `logs`, `network` (repair the network path), `autostart on|off`, `uninstall`.
+
+After install, open the web page it shows, sign in as `administrator` / `password`, and change the password straight away.
+
+| Folder | What it holds |
+| --- | --- |
+| `engine/TakEasyServer` | PowerShell module: checks, install, start, stop, status, network, uninstall |
+| `engine/tes.ps1` | Command line over the module |
+| `engine/linux` | Scripts that run inside the WSL environment, and pinned upstream config files |
+| `tests` | Pester tests, run on Windows by GitHub Actions |
+| `phase0` | The original feasibility script |
 
 ## Credits
 

@@ -39,6 +39,13 @@ Each phase ends at a gate that must pass before the next one starts.
 
 Phase 0 can change the design: if phones cannot reach a server inside WSL, the fallback is a native Windows install.
 
+Claude writes the code. Lei runs each gate test on a real Windows PC and phones. Phases are tracked by their gates, not by dates.
+
+### Progress
+
+- Phase 0 script written; not yet run on Windows.
+- Phase 1 engine written (`engine/`). CI checks it on Windows PowerShell 5.1 and 7 and runs the full server install on an Ubuntu 24.04 machine. The Windows-only parts (WSL, firewall, port forwarding) still need a real PC.
+
 ## Risks
 
 | Risk | How it is handled |
