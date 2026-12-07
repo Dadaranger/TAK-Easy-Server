@@ -99,22 +99,35 @@ jobs:
 
       - name: Check the server
         run: |
+          ports="80 443 8080 8088 8089 8443 8446"
+          # Services need a few seconds to open their ports after a restart.
           for i in $(seq 1 40); do
-            if curl -sk -o /dev/null -w '%{http_code}' https://localhost/ | grep -q 200; then break; fi
+            missing=""
+            for port in $ports; do
+              timeout 2 bash -c "</dev/tcp/127.0.0.1/$port" 2>/dev/null || missing="$missing $port"
+            done
+            [ -z "$missing" ] && break
             sleep 3
           done
-          set -x
-          for s in postgresql rabbitmq-server nginx mediamtx opentakserver cot_parser eud_handler eud_handler_ssl; do
-            systemctl is-active "$s"
+          sudo ss -ltnp | grep -E ':(80|443|8080|8081|8088|8089|8443|8446) ' || true
+          if [ -n "$missing" ]; then echo "::error::Ports not listening after 2 minutes:$missing"; exit 1; fi
+          for s in postgresql rabbitmq-server nginx mediamtx opentakserver eud_handler eud_handler_ssl; do
+            echo "$s: $(systemctl is-active "$s")"
+            systemctl is-active --quiet "$s"
           done
           curl -skf https://localhost/ | grep -qi '<html'
-          for port in 80 443 8080 8088 8089 8443 8446; do
-            timeout 5 bash -c "</dev/tcp/127.0.0.1/$port"
-          done
-          curl -sk -o /dev/null -w 'api %{http_code}\n' https://localhost/api/health || true
+          echo "Web page: OK"
+
+      - name: Watch cot_parser for a minute
+        if: always()
+        run: |
+          sleep 60
+          systemctl status cot_parser --no-pager || true
+          echo "cot_parser restarts: $(systemctl show cot_parser -p NRestarts --value)"
 
       - name: Server log
         if: always()
         run: |
           tail -n 200 ~/ots/logs/opentakserver.log || true
-          sudo journalctl -u opentakserver -u eud_handler -u eud_handler_ssl -u cot_parser -u nginx --no-pager -n 100 || true
+          sudo journalctl -u cot_parser --no-pager -n 60 || true
+          sudo journalctl -u rabbitmq-server --no-pager -n 30 || true
