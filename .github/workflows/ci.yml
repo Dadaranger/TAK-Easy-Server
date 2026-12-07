@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-windows:
+    name: Engine checks (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse every script in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $failed = $false
+          Get-ChildItem -Recurse -Include *.ps1, *.psm1, *.psd1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            foreach ($e in $errors) {
+              Write-Host "::error file=$($_.FullName),line=$($e.Extent.StartLineNumber)::$($e.Message)"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+          Import-Module .\engine\TakEasyServer\TakEasyServer.psd1 -Force
+          Write-Host "Module loads in Windows PowerShell $($PSVersionTable.PSVersion)"
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $excluded = @('PSAvoidUsingWriteHost', 'PSUseShouldProcessForStateChangingFunctions', 'PSUseSingularNouns', 'PSAvoidUsingPositionalParameters')
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error, Warning -ExcludeRule $excluded
+          $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          foreach ($r in $results) {
+            Write-Host "::warning file=$($r.ScriptPath),line=$($r.Line)::$($r.RuleName): $($r.Message)"
+          }
+          if ($results | Where-Object Severity -eq 'Error') { exit 1 }
+
+      - name: Pester (PowerShell 7)
+        shell: pwsh
+        run: |
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck
+          Invoke-Pester -Path tests -Output Detailed -CI
+
+      - name: Pester (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -Scope CurrentUser -SkipPublisherCheck
+          Import-Module Pester -MinimumVersion 5.5.0
+          Invoke-Pester -Path tests -Output Detailed -CI
+
+      - name: Prerequisite check runs
+        shell: powershell
+        run: .\engine\tes.ps1 check -Json
+
+  linux-scripts:
+    name: Server scripts (shellcheck)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning engine/linux/*.sh
+
+  provision-ubuntu:
+    name: Server install on Ubuntu 24.04
+    # The same Ubuntu release the app imports into WSL. The GitHub runner has
+    # systemd and passwordless sudo, like the WSL environment after setup-root.sh.
+    runs-on: ubuntu-24.04
+    needs: linux-scripts
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read pinned versions
+        id: versions
+        run: |
+          file=engine/TakEasyServer/versions.psd1
+          echo "ots=$(sed -n "s/^ *OpenTAKServer *= *'\(.*\)'/\1/p" $file)" >> "$GITHUB_OUTPUT"
+          echo "ui=$(sed -n "s/^ *WebUI *= *'\(.*\)'/\1/p" $file)" >> "$GITHUB_OUTPUT"
+          echo "mediamtx=$(sed -n "s/^ *MediaMTX *= *'\(.*\)'/\1/p" $file)" >> "$GITHUB_OUTPUT"
+
+      - name: Free the ports the server needs
+        run: |
+          sudo systemctl stop postgresql mysql apache2 2>/dev/null || true
+
+      - name: Run provision.sh
+        working-directory: engine/linux
+        run: bash ./provision.sh "${{ steps.versions.outputs.ots }}" "${{ steps.versions.outputs.ui }}" "${{ steps.versions.outputs.mediamtx }}"
+
+      - name: Run provision.sh again (repair must be safe)
+        working-directory: engine/linux
+        run: bash ./provision.sh "${{ steps.versions.outputs.ots }}" "${{ steps.versions.outputs.ui }}" "${{ steps.versions.outputs.mediamtx }}"
+
+      - name: Check the server
+        run: |
+          for i in $(seq 1 40); do
+            if curl -sk -o /dev/null -w '%{http_code}' https://localhost/ | grep -q 200; then break; fi
+            sleep 3
+          done
+          set -x
+          for s in postgresql rabbitmq-server nginx mediamtx opentakserver cot_parser eud_handler eud_handler_ssl; do
+            systemctl is-active "$s"
+          done
+          curl -skf https://localhost/ | grep -qi '<html'
+          for port in 80 443 8080 8088 8089 8443 8446; do
+            timeout 5 bash -c "</dev/tcp/127.0.0.1/$port"
+          done
+          curl -sk -o /dev/null -w 'api %{http_code}\n' https://localhost/api/health || true
+
+      - name: Server log
+        if: always()
+        run: |
+          tail -n 200 ~/ots/logs/opentakserver.log || true
+          sudo journalctl -u opentakserver -u eud_handler -u eud_handler_ssl -u cot_parser -u nginx --no-pager -n 100 || true
