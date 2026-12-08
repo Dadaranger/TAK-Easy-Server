@@ -13,3 +13,7 @@ Thumbs.db
 # Downloaded server images
 *.rootfs.tar.gz
 ubuntu-rootfs.tar.gz
+
+# Python
+__pycache__/
+*.pyc
