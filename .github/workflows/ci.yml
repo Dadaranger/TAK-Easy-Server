@@ -71,6 +71,51 @@ jobs:
           if (-not ($out | Where-Object { $_ -like 'TES-ERROR *' })) { throw 'Expected TES-ERROR when the server is not installed.' }
           $global:LASTEXITCODE = 0
 
+  app-windows:
+    name: Desktop app installer (Windows)
+    runs-on: windows-latest
+    needs: engine-windows
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Check the interface scripts
+        working-directory: app/ui
+        run: |
+          node --check app.js
+          node --check mock.js
+
+      - name: Build the installer
+        working-directory: app
+        run: |
+          npm ci
+          npx tauri build --bundles nsis
+
+      - name: Check the installer carries the engine
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          if (-not $exe) { throw 'No installer was built.' }
+          Write-Host "$($exe.Name): $([math]::Round($exe.Length / 1MB, 1)) MB"
+          $engine = 'app/src-tauri/target/release/engine/tes.ps1'
+          if (-not (Test-Path $engine)) { throw "Engine missing from the build: $engine" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TAK-Easy-Server-installer
+          path: app/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
   linux-scripts:
     name: Server scripts (shellcheck)
     runs-on: ubuntu-24.04
@@ -157,7 +202,8 @@ jobs:
           test "$(login NewAdmin-2026)" = 200
           test "$(login password)" != 200
           adm '{"action":"clear-packages"}' | jq -e '.removed >= 1'
-          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$url")" != 200
+          # The web UI answers unknown paths with its own page, so check it is no longer a zip.
+          test "$(curl -s "http://127.0.0.1:8080$url" | head -c 2)" != "PK"
 
       - name: Backup and restore
         working-directory: engine/linux

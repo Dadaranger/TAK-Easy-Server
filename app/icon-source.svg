@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- TAK Easy Server app icon: a map pin over range rings. Original artwork, GPL-3.0. -->
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="#163d2c"/>
+  <g fill="none" stroke="#9fd8b4" stroke-width="28" opacity="0.55">
+    <circle cx="512" cy="600" r="300"/>
+    <circle cx="512" cy="600" r="190"/>
+  </g>
+  <path d="M512 170c-122 0-214 92-214 210 0 158 214 384 214 384s214-226 214-384c0-118-92-210-214-210z" fill="#f4f1e8"/>
+  <circle cx="512" cy="382" r="82" fill="#163d2c"/>
+  <circle cx="512" cy="382" r="34" fill="#4fbf7f"/>
+</svg>

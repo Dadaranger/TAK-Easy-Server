@@ -1,0 +1,15 @@
+{
+  "name": "tak-easy-server-app",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Desktop app for TAK Easy Server: setup wizard and control panel.",
+  "license": "GPL-3.0",
+  "scripts": {
+    "tauri": "tauri",
+    "build": "tauri build",
+    "preview": "node preview-server.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6"
+  }
+}

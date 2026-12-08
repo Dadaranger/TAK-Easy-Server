@@ -844,6 +844,7 @@ function Get-TesUser {
 }
 
 function Add-TesUser {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingUsernameAndPasswordParams', '', Justification = 'The password goes to the server over standard input inside WSL; the app reads it from its own form.')]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$Username,
@@ -857,6 +858,7 @@ function Add-TesUser {
 }
 
 function Set-TesUserPassword {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingUsernameAndPasswordParams', '', Justification = 'The password goes to the server over standard input inside WSL; the app reads it from its own form.')]
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string]$Username,
