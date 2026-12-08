@@ -19,13 +19,23 @@ $script:FirewallRuleName = 'TakEasyServer'
 $script:AutostartTaskName = 'TAK Easy Server'
 $script:ResumeTaskName = 'TAK Easy Server setup'
 $script:ServiceUser = 'ots'
-$script:Services = @('postgresql', 'rabbitmq-server', 'nginx', 'mediamtx', 'opentakserver', 'cot_parser', 'eud_handler', 'eud_handler_ssl')
-$script:CoreServices = @('postgresql', 'rabbitmq-server', 'nginx', 'opentakserver', 'eud_handler', 'eud_handler_ssl')
+$script:Services = @('postgresql', 'rabbitmq-server', 'nginx', 'mediamtx', 'opentakserver', 'cot_parser', 'eud_handler_ssl')
+$script:CoreServices = @('postgresql', 'rabbitmq-server', 'nginx', 'opentakserver', 'eud_handler_ssl')
 
 # TCP ports devices and browsers use:
-#   80, 443, 8080  web interface        8443  Marti API (client certificates)
-#   8446  certificate enrollment        8088  CoT over TCP     8089  CoT over TLS
-$script:Ports = @(80, 443, 8080, 8088, 8089, 8443, 8446)
+#   80    redirects to HTTPS           443   web map and admin page (HTTPS)
+#   8080  connection packages only     8443  Marti API (client certificates)
+#   8446  certificate enrollment       8089  CoT over TLS (client certificates)
+# Not 8088: OpenTAKServer's plain TCP listener has no authentication and is
+# never started (security review F1).
+$script:Ports = @(80, 443, 8080, 8089, 8443, 8446)
+
+# Accounts trusted to write the files elevated code runs (F9, F10).
+$script:TrustedSids = @(
+    'S-1-5-18',      # SYSTEM
+    'S-1-5-32-544',  # Administrators
+    'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'  # TrustedInstaller
+)
 
 # ---------------------------------------------------------------------------
 # Configuration and state
@@ -33,15 +43,21 @@ $script:Ports = @(80, 443, 8080, 8088, 8089, 8443, 8446)
 function Get-TesConfig {
     [CmdletBinding()]
     param()
-    $root = Join-Path $env:LOCALAPPDATA 'TakEasyServer'
+    # Everything elevated code reads or runs lives in an admin-only folder
+    # (security review F9). The WSL disk stays in the user's profile, because
+    # WSL environments belong to one Windows user.
+    $data = Join-Path $env:ProgramData 'TakEasyServer'
+    $user = Join-Path $env:LOCALAPPDATA 'TakEasyServer'
     [pscustomobject]@{
         DistroName      = 'TakEasyServer'
-        InstallDir      = $root
-        DistroDir       = Join-Path $root 'distro'
-        DownloadDir     = Join-Path $root 'downloads'
-        LogDir          = Join-Path $root 'logs'
-        StagingDir      = Join-Path $root 'linux'
-        StatePath       = Join-Path $root 'state.json'
+        InstallDir      = $data
+        DataDir         = $data
+        UserDir         = $user
+        DistroDir       = Join-Path $user 'distro'
+        DownloadDir     = Join-Path $data 'downloads'
+        LogDir          = Join-Path $data 'logs'
+        StagingDir      = Join-Path $data 'linux'
+        StatePath       = Join-Path $data 'state.json'
         ServiceUser     = $script:ServiceUser
         Ports           = $script:Ports
         Versions        = $script:Versions
@@ -68,8 +84,78 @@ function Save-TesState {
     }
     foreach ($key in $Values.Keys) { $state[$key] = $Values[$key] }
     $folder = Split-Path -Parent $Path
-    if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    if ($folder -eq (Get-TesConfig).DataDir) { Initialize-TesDataFolder }
+    elseif (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
     $state | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Path -Encoding UTF8
+}
+
+# ---------------------------------------------------------------------------
+# Protected folders (security review F9, F10)
+
+function Test-TesAdminOnlyWritable {
+    <#
+    .SYNOPSIS
+        True when no account other than SYSTEM, Administrators and
+        TrustedInstaller can change the item: write it, or (for a file)
+        replace it in its folder, or delete, rename or re-permission it or any
+        folder above it. Standard users may still create new items in
+        ancestors such as C:\ and C:\ProgramData, which cannot affect it.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    # WriteData 2, AppendData 4, DeleteChild 64, Delete 65536, WriteDAC 262144,
+    # WriteOwner 524288, GENERIC_ALL, GENERIC_WRITE
+    $full = [int64](2 -bor 4 -bor 64 -bor 65536 -bor 262144 -bor 524288 -bor 0x10000000 -bor 0x40000000)
+    $ancestor = [int64](64 -bor 65536 -bor 262144 -bor 524288 -bor 0x10000000)
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    $chain = New-Object System.Collections.Generic.List[object]
+    $chain.Add([pscustomobject]@{ Info = $item; Mask = $full })
+    $folder = $(if ($item -is [IO.FileInfo]) { $item.Directory } else { $item.Parent })
+    if ($item -is [IO.FileInfo] -and $folder) {
+        $chain.Add([pscustomobject]@{ Info = $folder; Mask = $full })
+        $folder = $folder.Parent
+    }
+    while ($folder) {
+        $chain.Add([pscustomobject]@{ Info = $folder; Mask = $ancestor })
+        $folder = $folder.Parent
+    }
+    foreach ($link in $chain) {
+        $isRoot = -not ($link.Info -is [IO.FileInfo]) -and -not $link.Info.Parent
+        $acl = Get-Acl -LiteralPath $link.Info.FullName
+        if (-not $isRoot) {
+            $owner = (New-Object Security.Principal.NTAccount($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+            if ($script:TrustedSids -notcontains $owner) { return $false }
+        }
+        foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne 'Allow') { continue }
+            if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            if ($script:TrustedSids -contains $rule.IdentityReference.Value) { continue }
+            if (([int64]$rule.FileSystemRights -band $link.Mask) -ne 0) { return $false }
+        }
+    }
+    return $true
+}
+
+function Initialize-TesDataFolder {
+    # Creates %ProgramData%\TakEasyServer owned by Administrators, writable
+    # only by Administrators and SYSTEM, readable by users. Resetting the owner
+    # also defeats a folder a standard user created there first.
+    $config = Get-TesConfig
+    $dir = $config.DataDir
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if (-not (Test-TesAdminOnlyWritable -Path $dir)) {
+        Assert-TesAdministrator 'Preparing the TAK Easy Server folder'
+        & icacls.exe $dir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+        & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C /Q | Out-Null
+        if (-not (Test-TesAdminOnlyWritable -Path $dir)) { throw "Could not protect $dir. Remove the folder and try again." }
+    }
+}
+
+function Assert-TesProtectedPath {
+    param([string]$Path, [string]$Purpose)
+    if (-not (Test-TesAdminOnlyWritable -Path $Path)) {
+        throw "$Purpose runs with administrator rights, so it needs '$Path' in a folder only administrators can change, such as Program Files. Install TAK Easy Server with its installer and try again."
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -84,19 +170,28 @@ function ConvertFrom-WslList {
 }
 
 function Select-TesNetworkMode {
+    # Mirrored mode needs Windows 11 22H2 or newer and a Hyper-V firewall that
+    # can limit a rule to private networks (security review F2).
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [int]$Build,
-        [ValidateSet('Auto', 'Mirrored', 'PortProxy')] [string]$Requested = 'Auto'
+        [ValidateSet('Auto', 'Mirrored', 'PortProxy')] [string]$Requested = 'Auto',
+        [bool]$HyperVProfiles = $true
     )
+    $mirroredOk = ($Build -ge $script:MirroredMinBuild) -and $HyperVProfiles
     if ($Requested -eq 'Auto') {
-        if ($Build -ge $script:MirroredMinBuild) { return 'Mirrored' }
+        if ($mirroredOk) { return 'Mirrored' }
         return 'PortProxy'
     }
-    if ($Requested -eq 'Mirrored' -and $Build -lt $script:MirroredMinBuild) {
-        throw "Mirrored networking needs Windows 11 22H2 (build $($script:MirroredMinBuild)) or newer. Use PortProxy."
+    if ($Requested -eq 'Mirrored' -and -not $mirroredOk) {
+        throw "Mirrored networking needs Windows 11 22H2 (build $($script:MirroredMinBuild)) or newer with Hyper-V firewall profiles. Use PortProxy."
     }
     return $Requested
+}
+
+function Test-TesHyperVProfiles {
+    $command = Get-Command New-NetFirewallHyperVRule -ErrorAction SilentlyContinue
+    return [bool]($command -and $command.Parameters.ContainsKey('Profiles'))
 }
 
 function Update-WslConfigText {
@@ -292,14 +387,20 @@ function Invoke-TesWslScript {
         [Parameter(Mandatory)] [string]$Script,
         [string[]]$Arguments = @(),
         [string]$User = $script:ServiceUser,
-        [Parameter(Mandatory)] [string]$LogPath
+        [Parameter(Mandatory)] [string]$LogPath,
+        [string]$InputText
     )
     $config = Get-TesConfig
     $logFolder = Split-Path -Parent $LogPath
+    if ($logFolder -like "$($config.DataDir)*") { Initialize-TesDataFolder }
     if (-not (Test-Path -LiteralPath $logFolder)) { New-Item -ItemType Directory -Path $logFolder -Force | Out-Null }
     $wslArguments = @('-d', $config.DistroName, '-u', $User, '--cd', $config.StagingDir, '--', 'bash', "./$Script") + $Arguments
     $json = $null
-    & wsl.exe @wslArguments 2>&1 | ForEach-Object {
+    $previousEncoding = $OutputEncoding
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    # Text for the script's standard input (a passphrase): never on the command line.
+    $stdin = $(if ($PSBoundParameters.ContainsKey('InputText')) { $InputText } else { '' })
+    $stdin | & wsl.exe @wslArguments 2>&1 | ForEach-Object {
         $line = [string]$_
         Add-Content -LiteralPath $LogPath -Value $line
         if ($line -like 'TES-STEP-OK*') { }
@@ -308,6 +409,7 @@ function Invoke-TesWslScript {
         else { Write-TesLog $line }
     }
     $code = $LASTEXITCODE
+    $OutputEncoding = $previousEncoding
     $result = ConvertFrom-TesJsonLine -Lines @($json)
     if ($code -ne 0) {
         if ($result -and ($result.PSObject.Properties.Name -contains 'error')) { throw $result.error }
@@ -319,6 +421,7 @@ function Invoke-TesWslScript {
 function Copy-TesLinuxFiles {
     # Copies the linux scripts to a folder WSL can read, with Unix line endings.
     $config = Get-TesConfig
+    Initialize-TesDataFolder
     if (Test-Path -LiteralPath $config.StagingDir) { Remove-Item -LiteralPath $config.StagingDir -Recurse -Force }
     New-Item -ItemType Directory -Path $config.StagingDir -Force | Out-Null
     $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -338,13 +441,20 @@ function Get-TesUbuntuImage {
     $url = $script:Versions.UbuntuRootfsUrl
     $fileName = Split-Path -Leaf $url
     $sumsUrl = $url.Substring(0, $url.LastIndexOf('/')) + '/SHA256SUMS'
+    Initialize-TesDataFolder
     New-Item -ItemType Directory -Path $config.DownloadDir -Force | Out-Null
     $target = Join-Path $config.DownloadDir $fileName
 
-    $sums = (Invoke-WebRequest -Uri $sumsUrl -UseBasicParsing).Content
-    if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
-    $expected = Get-Sha256FromSums -SumsText $sums -FileName $fileName
-    if (-not $expected) { throw "Ubuntu's checksum list has no entry for $fileName." }
+    # The pinned hash decides (security review F8); Ubuntu's own list is only
+    # used when no hash is pinned.
+    $expected = $null
+    if ($script:Versions.ContainsKey('UbuntuRootfsSha256')) { $expected = $script:Versions.UbuntuRootfsSha256.ToLowerInvariant() }
+    if (-not $expected) {
+        $sums = (Invoke-WebRequest -Uri $sumsUrl -UseBasicParsing).Content
+        if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
+        $expected = Get-Sha256FromSums -SumsText $sums -FileName $fileName
+    }
+    if (-not $expected) { throw "No checksum is known for $fileName." }
 
     if (Test-Path -LiteralPath $target) {
         if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expected) { return $target }
@@ -465,10 +575,15 @@ function Enable-TesNetworkPath {
             Write-TesStep 'Restarting WSL to turn on mirrored networking'
             & wsl.exe --shutdown
         }
-        if (Get-Command New-NetFirewallHyperVRule -ErrorAction SilentlyContinue) {
-            New-NetFirewallHyperVRule -Name $script:FirewallRuleName -DisplayName 'TAK Easy Server' `
-                -Direction Inbound -Action Allow -Protocol TCP -LocalPorts $script:Ports `
-                -VMCreatorId $script:WslVmCreatorId | Out-Null
+        # The Hyper-V firewall rule applies to every network type unless told
+        # otherwise; keep the server off Public networks (security review F2).
+        New-NetFirewallHyperVRule -Name $script:FirewallRuleName -DisplayName 'TAK Easy Server' `
+            -Direction Inbound -Action Allow -Protocol TCP -LocalPorts $script:Ports `
+            -VMCreatorId $script:WslVmCreatorId -Profiles Private, Domain | Out-Null
+        $rule = Get-NetFirewallHyperVRule -Name $script:FirewallRuleName
+        if ([string]$rule.Profiles -match 'Any|Public') {
+            Remove-NetFirewallHyperVRule -Name $script:FirewallRuleName
+            throw 'Windows did not limit the firewall rule to private networks.'
         }
     }
     else {
@@ -640,6 +755,8 @@ function Enable-TesAutostart {
     param()
     $config = Get-TesConfig
     $command = Join-Path (Split-Path $script:ModuleRoot -Parent) 'tes.ps1'
+    Assert-TesProtectedPath -Path $command -Purpose 'Start with Windows'
+    Assert-TesProtectedPath -Path (Join-Path $script:ModuleRoot 'TakEasyServer.psm1') -Purpose 'Start with Windows'
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$command`" start"
     $user = "$env:USERDOMAIN\$env:USERNAME"
@@ -684,7 +801,7 @@ function Install-TesServer {
     if ($failed) {
         throw ($failed | ForEach-Object { "$($_.Name): $($_.Detail). $($_.Fix)" }) -join "`n"
     }
-    $mode = Select-TesNetworkMode -Build (Get-TesWindowsBuild) -Requested $NetworkMode
+    $mode = Select-TesNetworkMode -Build (Get-TesWindowsBuild) -Requested $NetworkMode -HyperVProfiles (Test-TesHyperVProfiles)
 
     if (-not (Test-TesWslInstalled)) {
         Write-TesStep 'Installing WSL'
@@ -696,6 +813,7 @@ function Install-TesServer {
     Write-TesStep 'Updating WSL'
     & wsl.exe --update *> $null
 
+    Initialize-TesDataFolder
     New-Item -ItemType Directory -Path $config.LogDir -Force | Out-Null
     $log = Join-Path $config.LogDir ("install-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
 
@@ -711,6 +829,7 @@ function Install-TesServer {
         New-Item -ItemType Directory -Path $config.DistroDir -Force | Out-Null
         & wsl.exe --import $config.DistroName $config.DistroDir $image --version 2
         if ($LASTEXITCODE -ne 0) { throw 'WSL could not create the server environment.' }
+        Save-TesState @{ AdminPasswordSet = $false }
     }
 
     Copy-TesLinuxFiles
@@ -723,7 +842,8 @@ function Install-TesServer {
     Save-TesState @{ KeeperPid = $keeper.Id; NetworkMode = $mode; PendingInstall = $true }
 
     Invoke-TesWslScript -Script 'provision.sh' -LogPath $log -Arguments @(
-        $script:Versions.OpenTAKServer, $script:Versions.WebUI, $script:Versions.MediaMTX)
+        $script:Versions.OpenTAKServer, $script:Versions.WebUI, $script:Versions.MediaMTX,
+        $script:Versions.WebUISha256, $script:Versions.MediaMTXSha256)
 
     Write-TesStep 'Opening the network path'
     Enable-TesNetworkPath -Mode $mode
@@ -759,11 +879,13 @@ function Uninstall-TesServer {
     if (Test-TesInstalled) { & wsl.exe --unregister $config.DistroName *> $null }
     Disable-TesNetworkPath
 
-    if (Test-Path -LiteralPath $config.InstallDir) {
-        Get-ChildItem -LiteralPath $config.InstallDir | Where-Object {
+    if (Test-Path -LiteralPath $config.DataDir) {
+        Get-ChildItem -LiteralPath $config.DataDir | Where-Object {
             -not ($KeepDownloads -and $_.FullName -eq $config.DownloadDir)
         } | Remove-Item -Recurse -Force
+        if (-not $KeepDownloads) { Remove-Item -LiteralPath $config.DataDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    if (Test-Path -LiteralPath $config.UserDir) { Remove-Item -LiteralPath $config.UserDir -Recurse -Force -ErrorAction SilentlyContinue }
 
     $backup = Join-Path $env:USERPROFILE '.wslconfig.takeasyserver-backup'
     [pscustomobject]@{
@@ -857,7 +979,8 @@ function Add-TesUser {
         [switch]$Administrator
     )
     if (-not (Test-TesUsername $Username)) { throw 'Usernames use letters, numbers, dots, dashes or underscores, up to 64 characters.' }
-    if ($Password.Length -lt 8) { throw 'Passwords need at least 8 characters.' }
+    $needed = $(if ($Administrator) { 12 } else { 8 })
+    if ($Password.Length -lt $needed) { throw "Passwords need at least $needed characters$(if ($Administrator) { ' for administrators' })." }
     Invoke-TesAdmin @{ action = 'add-user'; username = $Username; password = $Password; admin = [bool]$Administrator } | Out-Null
     return Get-TesUser
 }
@@ -869,8 +992,9 @@ function Set-TesUserPassword {
         [Parameter(Mandatory)] [string]$Username,
         [Parameter(Mandatory)] [string]$Password
     )
+    if ($Username -eq 'administrator' -and $Password.Length -lt 12) { throw 'The administrator password needs at least 12 characters.' }
     if ($Password.Length -lt 8) { throw 'Passwords need at least 8 characters.' }
-    if ($Username -eq 'administrator' -and $Password -eq 'password') { throw 'Choose a password other than the default one.' }
+    if ($Password -eq 'password') { throw 'Choose a password other than the default one.' }
     Invoke-TesAdmin @{ action = 'set-password'; username = $Username; password = $Password } | Out-Null
     if ($Username -eq 'administrator') { Save-TesState @{ AdminPasswordSet = $true } }
     return [pscustomobject]@{ Username = $Username; Changed = $true }
@@ -929,8 +1053,21 @@ function New-TesDevicePackage {
         AtakUrl   = "http://$($status.Address):8080$($result.urlPath)"
         ItakQr    = Format-TesItakQr -ServerName $status.ServerName -Address $status.Address -Port $result.sslPort
         FileName  = $result.fileName
+        CaFingerprint  = $result.caFingerprint
+        ExpiresMinutes = $result.expiresMinutes
         SavedPath = $(if ($SaveTo) { Join-Path $SaveTo $result.fileName } else { $null })
     }
+}
+
+function Get-TesCaFingerprint {
+    <#
+    .SYNOPSIS
+        SHA-256 fingerprint of the server's certificate authority, for people
+        to compare with what a device or browser shows (F5, F14).
+    #>
+    [CmdletBinding()]
+    param()
+    return [pscustomobject]@{ Fingerprint = (Invoke-TesAdmin @{ action = 'ca-info' }).fingerprint }
 }
 
 function Clear-TesDevicePackages {
@@ -965,21 +1102,29 @@ function Repair-TesAddress {
 # Backup, diagnostics, updates
 
 function Backup-TesServer {
+    <#
+    .SYNOPSIS
+        Saves an encrypted backup. The passphrase protects the CA key,
+        password hashes and history inside it (security review F7).
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', '', Justification = 'Passed to gpg inside WSL on standard input.')]
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [string]$Path)
+    param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [string]$Passphrase)
+    if ($Passphrase.Length -lt 10) { throw 'The backup passphrase needs at least 10 characters.' }
     $config = Get-TesConfig
     if (-not (Test-TesInstalled)) { throw 'The server is not installed.' }
     if (-not (Get-TesKeeperProcess)) { throw 'Start the server before making a backup.' }
     Copy-TesLinuxFiles
     $full = [IO.Path]::GetFullPath($Path)
     $log = Join-Path $config.LogDir ("backup-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
-    Invoke-TesWslScript -Script 'backup.sh' -Arguments @((ConvertTo-TesWslPath -Path $full)) -LogPath $log | Out-Null
+    Invoke-TesWslScript -Script 'backup.sh' -Arguments @((ConvertTo-TesWslPath -Path $full)) -LogPath $log -InputText $Passphrase | Out-Null
     [pscustomobject]@{ Path = $full; Bytes = (Get-Item -LiteralPath $full).Length }
 }
 
 function Restore-TesServer {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', '', Justification = 'Passed to gpg inside WSL on standard input.')]
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
-    param([Parameter(Mandatory)] [string]$Path)
+    param([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [string]$Passphrase)
     $config = Get-TesConfig
     if (-not (Test-TesInstalled)) { throw 'The server is not installed.' }
     if (-not (Get-TesKeeperProcess)) { throw 'Start the server before restoring a backup.' }
@@ -987,7 +1132,7 @@ function Restore-TesServer {
     if (-not $PSCmdlet.ShouldProcess($full, 'Replace the server data with this backup')) { return }
     Copy-TesLinuxFiles
     $log = Join-Path $config.LogDir ("restore-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
-    Invoke-TesWslScript -Script 'restore.sh' -Arguments @((ConvertTo-TesWslPath -Path $full)) -LogPath $log | Out-Null
+    Invoke-TesWslScript -Script 'restore.sh' -Arguments @((ConvertTo-TesWslPath -Path $full)) -LogPath $log -InputText $Passphrase | Out-Null
     return Get-TesStatus
 }
 
@@ -995,10 +1140,11 @@ function New-TesDiagnosticReport {
     <#
     .SYNOPSIS
         Saves a zip with logs and status to send when asking for help.
-        It holds no passwords.
+        It holds no passwords. The server log, which names users, callsigns
+        and device addresses, is added only with -IncludeServerLog (F12).
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [string]$Path)
+    param([Parameter(Mandatory)] [string]$Path, [switch]$IncludeServerLog)
     $config = Get-TesConfig
     $work = Join-Path ([IO.Path]::GetTempPath()) ("tes-diag-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work -Force | Out-Null
@@ -1016,7 +1162,7 @@ function New-TesDiagnosticReport {
         try { & netsh.exe interface portproxy show v4tov4 2>&1 | Out-String | Set-Content -LiteralPath (Join-Path $work 'portproxy.txt') } catch { }
         if (Test-Path -LiteralPath $config.StatePath) { Copy-Item -LiteralPath $config.StatePath -Destination $work }
         if (Test-Path -LiteralPath $config.LogDir) { Copy-Item -LiteralPath $config.LogDir -Destination (Join-Path $work 'logs') -Recurse }
-        if ((Test-TesInstalled) -and (Get-TesKeeperProcess)) {
+        if ($IncludeServerLog -and (Test-TesInstalled) -and (Get-TesKeeperProcess)) {
             try { Get-TesLog -Lines 500 | Set-Content -LiteralPath (Join-Path $work 'server.log') } catch { }
         }
         $full = [IO.Path]::GetFullPath($Path)
@@ -1065,6 +1211,7 @@ function Register-TesResume {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string]$Command, [string]$Arguments = '--resume')
+    Assert-TesProtectedPath -Path $Command -Purpose 'Continuing setup after a restart'
     $user = "$env:USERDOMAIN\$env:USERNAME"
     $action = New-ScheduledTaskAction -Execute $Command -Argument $Arguments
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
@@ -1092,6 +1239,6 @@ Export-ModuleMember -Function @(
     'Install-TesServer', 'Uninstall-TesServer',
     'Set-TesSettings', 'Get-TesUser', 'Add-TesUser', 'Set-TesUserPassword', 'Remove-TesUser', 'Get-TesDevice',
     'New-TesDevicePackage', 'Clear-TesDevicePackages', 'Repair-TesAddress',
-    'Backup-TesServer', 'Restore-TesServer', 'New-TesDiagnosticReport', 'Get-TesUpdate',
+    'Backup-TesServer', 'Restore-TesServer', 'New-TesDiagnosticReport', 'Get-TesUpdate', 'Get-TesCaFingerprint', 'Test-TesAdminOnlyWritable',
     'Register-TesResume', 'Unregister-TesResume'
 )

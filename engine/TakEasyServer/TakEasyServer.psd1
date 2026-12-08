@@ -1,6 +1,6 @@
 @{
     RootModule        = 'TakEasyServer.psm1'
-    ModuleVersion     = '0.2.0'
+    ModuleVersion     = '0.4.0'
     GUID              = '6f3a2c1e-8b4d-4e7a-9c5f-2d1b0a9e8f71'
     Author            = 'TAK Easy Server contributors'
     Description       = 'Installs and runs OpenTAKServer in a private WSL environment on Windows.'
@@ -18,7 +18,7 @@
         'Install-TesServer', 'Uninstall-TesServer',
         'Set-TesSettings', 'Get-TesUser', 'Add-TesUser', 'Set-TesUserPassword', 'Remove-TesUser', 'Get-TesDevice',
         'New-TesDevicePackage', 'Clear-TesDevicePackages', 'Repair-TesAddress',
-        'Backup-TesServer', 'Restore-TesServer', 'New-TesDiagnosticReport', 'Get-TesUpdate',
+        'Backup-TesServer', 'Restore-TesServer', 'New-TesDiagnosticReport', 'Get-TesUpdate', 'Get-TesCaFingerprint', 'Test-TesAdminOnlyWritable',
         'Register-TesResume', 'Unregister-TesResume'
     )
     CmdletsToExport   = @()

@@ -22,7 +22,13 @@ from xml.sax.saxutils import escape
 SHARE_ROOT = "/var/www/html/opentakserver/tes"
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MIN_PASSWORD = 8
+MIN_ADMIN_PASSWORD = 12
 PROTECTED_USER = "administrator"
+PACKAGE_MINUTES = 15
+ROLE_PERMISSIONS = {
+    "administrator": {"administrator"},
+    "user": {"user-read", "user-write"},
+}
 
 
 def reply(**values):
@@ -41,9 +47,27 @@ def check_username(name):
         fail("Usernames use letters, numbers, dots, dashes or underscores, up to 64 characters.")
 
 
-def check_password(password):
-    if not password or len(password) < MIN_PASSWORD:
-        fail(f"Passwords need at least {MIN_PASSWORD} characters.")
+def check_password(password, admin=False):
+    needed = MIN_ADMIN_PASSWORD if admin else MIN_PASSWORD
+    if not password or len(password) < needed:
+        kind = "Administrator passwords" if admin else "Passwords"
+        fail(f"{kind} need at least {needed} characters.")
+    if password.lower() == "password":
+        fail("Choose something other than the default password.")
+
+
+def ca_fingerprint(app):
+    """SHA-256 fingerprint of the server's CA certificate, as AA:BB:..."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    path = os.path.join(app.config.get("OTS_CA_FOLDER"), "ca.pem")
+    with open(path, "rb") as handle:
+        cert = x509.load_pem_x509_certificate(handle.read())
+    return ":".join(f"{b:02X}" for b in cert.fingerprint(hashes.SHA256()))
+
+
+def ensure_role(store, name):
+    return store.find_or_create_role(name=name, permissions=ROLE_PERMISSIONS.get(name, set()))
 
 
 def safe_file_name(text):
@@ -129,12 +153,12 @@ def main():
             name = request.get("username", "").strip()
             password = request.get("password", "")
             check_username(name)
-            check_password(password)
+            check_password(password, admin=bool(request.get("admin")))
             if store.find_user(username=name):
                 fail(f"A user called {name} already exists.")
             roles = ["administrator"] if request.get("admin") else ["user"]
             for role in roles:
-                store.find_or_create_role(name=role)
+                ensure_role(store, role)
             store.create_user(username=name, password=hash_password(password), roles=roles)
             db.session.commit()
             reply(username=name)
@@ -142,10 +166,10 @@ def main():
         elif action == "set-password":
             name = request.get("username", "").strip()
             password = request.get("password", "")
-            check_password(password)
             user = store.find_user(username=name)
             if not user:
                 fail(f"There is no user called {name}.")
+            check_password(password, admin=any(r.name == "administrator" for r in user.roles))
             user.password = hash_password(password)
             db.session.commit()
             reply(username=name)
@@ -164,6 +188,24 @@ def main():
             store.delete_user(user)
             db.session.commit()
             reply(username=name)
+
+        elif action == "ensure-admin":
+            # Create the administrator with a random password before the
+            # server's first start, so the well-known default password never
+            # exists (security review F3). The person sets their own in the app.
+            ensure_role(store, "administrator")
+            ensure_role(store, "user")
+            if store.find_user(username=PROTECTED_USER):
+                reply(created=False)
+            else:
+                store.create_user(username=PROTECTED_USER,
+                                  password=hash_password(secrets.token_urlsafe(32)),
+                                  roles=["administrator"])
+                db.session.commit()
+                reply(created=True)
+
+        elif action == "ca-info":
+            reply(fingerprint=ca_fingerprint(app))
 
         elif action == "devices":
             from opentakserver.models.EUD import EUD
@@ -203,7 +245,8 @@ def main():
                 os.makedirs(copy_to, exist_ok=True)
                 shutil.copyfile(os.path.join(folder, file_name), os.path.join(copy_to, file_name))
             reply(urlPath=f"/tes/{token}/{file_name}", fileName=file_name, token=token,
-                  sslPort=app.config.get("OTS_SSL_STREAMING_PORT"))
+                  sslPort=app.config.get("OTS_SSL_STREAMING_PORT"),
+                  caFingerprint=ca_fingerprint(app), expiresMinutes=PACKAGE_MINUTES)
 
         elif action == "clear-packages":
             removed = 0

@@ -3,9 +3,10 @@
 #
 # Unattended version of the upstream Ubuntu installer
 # (https://github.com/brian7704/OpenTAKServer-Installer, GPL-3.0), with
-# pinned versions, no prompts, and no ZeroTier or Mumble.
+# pinned and hash-checked downloads, no prompts, no ZeroTier or Mumble, and
+# the hardening from docs/security-review.md.
 #
-# Usage: provision.sh OTS_VERSION UI_VERSION MEDIAMTX_VERSION
+# Usage: provision.sh OTS_VERSION UI_VERSION MEDIAMTX_VERSION UI_SHA256 MEDIAMTX_SHA256
 # Run as the service user (not root) from the folder holding ./upstream.
 # Safe to run again: it repairs and upgrades in place.
 set -euo pipefail
@@ -13,11 +14,14 @@ set -euo pipefail
 OTS_VERSION="${1:?OpenTAKServer version required}"
 UI_VERSION="${2:?web UI version required}"
 MEDIAMTX_VERSION="${3:?MediaMTX version required}"
+UI_SHA256="${4:?web UI SHA-256 required}"
+MEDIAMTX_SHA256="${5:?MediaMTX SHA-256 required}"
 
 HERE="$(pwd)"
 UPSTREAM="$HERE/upstream"
 OTS_DIR="$HOME/ots"
 VENV="$HOME/.opentakserver_venv"
+CONFIG="$OTS_DIR/config.yml"
 CERT="$OTS_DIR/ca/certs/opentakserver/opentakserver.pem"
 KEY="$OTS_DIR/ca/certs/opentakserver/opentakserver.nopass.key"
 CA="$OTS_DIR/ca/ca.pem"
@@ -26,14 +30,26 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 
 step() { echo "TES-STEP $1"; }
 
+download() {
+  # download URL FILE SHA256: fetch over HTTPS and refuse anything that does
+  # not match the pinned hash (security review F8).
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
+  if ! echo "$3  $2" | sha256sum --check --status; then
+    echo "Checksum mismatch for $1" >&2
+    exit 1
+  fi
+}
+
 if [ "$(id -u)" -eq 0 ]; then
   echo "Run provision.sh as the service user, not root." >&2
   exit 1
 fi
-if [ ! -d "$UPSTREAM" ]; then
-  echo "Missing $UPSTREAM" >&2
-  exit 1
-fi
+for needed in "$UPSTREAM" "$HERE/nginx" "$HERE/systemd" "$HERE/requirements.lock"; do
+  if [ ! -e "$needed" ]; then
+    echo "Missing $needed" >&2
+    exit 1
+  fi
+done
 
 step "Waiting for system services"
 sudo systemctl is-system-running --wait >/dev/null 2>&1 || true
@@ -42,10 +58,11 @@ step "Installing system packages"
 sudo apt-get update
 sudo -E apt-get install -y \
   curl python3 python3-pip python3-venv python3-dev rabbitmq-server openssl \
-  nginx libnginx-mod-stream ffmpeg postgresql-postgis unzip
+  nginx libnginx-mod-stream ffmpeg postgresql-postgis unzip gnupg
 
 step "Installing OpenTAKServer $OTS_VERSION"
 mkdir -p "$OTS_DIR/logs"
+chmod 700 "$OTS_DIR"
 # A plain venv: system Python packages (such as a partial zope namespace)
 # can shadow OpenTAKServer's own dependencies.
 if [ -f "$VENV/pyvenv.cfg" ] && grep -q "include-system-site-packages = true" "$VENV/pyvenv.cfg"; then
@@ -54,14 +71,32 @@ fi
 if [ ! -x "$VENV/bin/python3" ]; then
   python3 -m venv "$VENV"
 fi
-"$VENV/bin/python3" -m pip install --quiet --upgrade pip setuptools wheel
-"$VENV/bin/python3" -m pip install --quiet "opentakserver==$OTS_VERSION"
+# Every package, including dependencies, is pinned and hash-checked.
+if ! grep -q "^opentakserver==$OTS_VERSION " "$HERE/requirements.lock"; then
+  echo "requirements.lock does not pin opentakserver==$OTS_VERSION" >&2
+  exit 1
+fi
+"$VENV/bin/python3" -m pip install --quiet --require-hashes --no-deps -r "$HERE/requirements.lock"
+"$VENV/bin/python3" -m pip check
 
-OTS_PKG="$("$VENV/bin/python3" -c 'import os, opentakserver; print(os.path.dirname(opentakserver.__file__))')"
+PY="$VENV/bin/python3"
+OTS_PKG="$("$PY" -c 'import os, opentakserver; print(os.path.dirname(opentakserver.__file__))')"
 ots_flask() { (cd "$OTS_PKG" && "$VENV/bin/flask" "$@"); }
+config() { "$PY" "$HERE/tes_config.py" "$CONFIG" "$@"; }
 
 step "Writing the server configuration"
 ots_flask ots generate-config
+chmod 600 "$CONFIG"
+# Browsers send the sign-in cookie only to this server, only over HTTPS
+# (security review F15). No plain TCP listener (F1).
+config set SESSION_COOKIE_SAMESITE=Strict SESSION_COOKIE_SECURE=true \
+  REMEMBER_COOKIE_SAMESITE=Strict REMEMBER_COOKIE_SECURE=true \
+  OTS_ENABLE_TCP_STREAMING_PORT=false
+# A certificate-authority password of this install's own, set before the CA
+# exists (F7). Connection packages carry it to devices.
+if [ ! -f "$CA" ]; then
+  config set-if-default OTS_CA_PASSWORD atakatak "$(openssl rand -hex 16)" >/dev/null
+fi
 
 step "Setting up the database"
 sudo systemctl enable --now postgresql
@@ -82,9 +117,13 @@ pg -d ots -qc 'CREATE EXTENSION IF NOT EXISTS postgis;'
 # Point config.yml at the database with the current password. On a first
 # install it holds the POSTGRESQL_PASSWORD placeholder; on a rerun it holds
 # the previous password, which was just replaced.
-sed -i -E "s#(postgresql(\+psycopg)?://ots:)[^@]*@#\1${DB_PASSWORD}@#" "$OTS_DIR/config.yml"
-sed -i "s/POSTGRESQL_PASSWORD/${DB_PASSWORD}/g" "$OTS_DIR/config.yml"
+sed -i -E "s#(postgresql(\+psycopg)?://ots:)[^@]*@#\1${DB_PASSWORD}@#" "$CONFIG"
+sed -i "s/POSTGRESQL_PASSWORD/${DB_PASSWORD}/g" "$CONFIG"
 ots_flask db upgrade
+
+# The administrator gets a random password before the server's first start,
+# so the well-known default never exists (F3). The app asks for a real one.
+echo '{"action": "ensure-admin"}' | "$PY" "$HERE/tes_admin.py" | grep '^TES-JSON' | grep -q '"success": true'
 
 step "Creating the certificate authority"
 mkdir -p "$OTS_DIR/ca"
@@ -93,9 +132,10 @@ if [ ! -f "$CERT" ] || [ ! -f "$KEY" ] || [ ! -f "$CA" ]; then
   echo "Certificate authority files are missing after create-ca." >&2
   exit 1
 fi
+chmod -R go-rwx "$OTS_DIR/ca"
 
 fill() {
-  # Copy an upstream template and fill in this machine's paths.
+  # Copy a template and fill in this machine's paths.
   sudo cp "$1" "$2"
   sudo sed -i \
     -e "s~SERVER_CERT_FILE~${CERT}~g" \
@@ -109,34 +149,18 @@ step "Installing MediaMTX $MEDIAMTX_VERSION"
 mkdir -p "$OTS_DIR/mediamtx/recordings"
 if [ ! -x "$OTS_DIR/mediamtx/mediamtx" ] || ! "$OTS_DIR/mediamtx/mediamtx" --version 2>/dev/null | grep -q "v$MEDIAMTX_VERSION"; then
   TMP="$(mktemp -d)"
-  curl -fsSL -o "$TMP/mediamtx.tar.gz" \
-    "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/mediamtx_v${MEDIAMTX_VERSION}_linux_amd64.tar.gz"
+  download "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/mediamtx_v${MEDIAMTX_VERSION}_linux_amd64.tar.gz" \
+    "$TMP/mediamtx.tar.gz" "$MEDIAMTX_SHA256"
   tar -xzf "$TMP/mediamtx.tar.gz" -C "$OTS_DIR/mediamtx" mediamtx
   rm -rf "$TMP"
 fi
 fill "$UPSTREAM/mediamtx.yml" "$OTS_DIR/mediamtx/mediamtx.yml"
 sudo chown "$(id -un):$(id -gn)" "$OTS_DIR/mediamtx/mediamtx.yml"
 
-step "Setting up nginx"
-if ! sudo grep -q "streams-enabled" /etc/nginx/nginx.conf; then
-  printf '\nstream {\n        include /etc/nginx/streams-enabled/*;\n}\n' | sudo tee -a /etc/nginx/nginx.conf >/dev/null
-fi
-sudo mkdir -p /etc/nginx/streams-available /etc/nginx/streams-enabled
-sudo rm -f /etc/nginx/sites-enabled/* /etc/nginx/streams-enabled/*
-for site in ots_http ots_https ots_certificate_enrollment; do
-  fill "$UPSTREAM/nginx/$site" "/etc/nginx/sites-available/$site"
-  sudo ln -sf "/etc/nginx/sites-available/$site" "/etc/nginx/sites-enabled/$site"
-done
-for stream in rabbitmq mediamtx; do
-  fill "$UPSTREAM/nginx/$stream" "/etc/nginx/streams-available/$stream"
-  sudo ln -sf "/etc/nginx/streams-available/$stream" "/etc/nginx/streams-enabled/$stream"
-done
-sudo nginx -t
-
 step "Installing the web interface $UI_VERSION"
 TMP="$(mktemp -d)"
-curl -fsSL -o "$TMP/ui.zip" \
-  "https://github.com/brian7704/OpenTAKServer-UI/releases/download/${UI_VERSION}/OpenTAKServer-UI-${UI_VERSION}.zip"
+download "https://github.com/brian7704/OpenTAKServer-UI/releases/download/${UI_VERSION}/OpenTAKServer-UI-${UI_VERSION}.zip" \
+  "$TMP/ui.zip" "$UI_SHA256"
 sudo rm -rf /var/www/html/opentakserver
 sudo unzip -q "$TMP/ui.zip" -d /var/www/html
 rm -rf "$TMP"
@@ -145,8 +169,36 @@ if [ ! -f /var/www/html/opentakserver/index.html ]; then
   exit 1
 fi
 # Folder for device connection packages, served at http://<address>:8080/tes/
+# and emptied of anything older than 15 minutes (F5).
 sudo mkdir -p /var/www/html/opentakserver/tes
 sudo chown "$(id -un):$(id -gn)" /var/www/html/opentakserver/tes
+chmod 755 /var/www/html/opentakserver/tes
+
+step "Setting up nginx"
+if ! sudo grep -q "streams-enabled" /etc/nginx/nginx.conf; then
+  printf '\nstream {\n        include /etc/nginx/streams-enabled/*;\n}\n' | sudo tee -a /etc/nginx/nginx.conf >/dev/null
+fi
+sudo mkdir -p /etc/nginx/streams-available /etc/nginx/streams-enabled /etc/nginx/snippets
+sudo rm -f /etc/nginx/sites-enabled/* /etc/nginx/streams-enabled/*
+sudo cp "$HERE/nginx/tes-limits.conf" /etc/nginx/conf.d/tes-limits.conf
+sudo cp "$HERE/nginx/tes-login.conf" /etc/nginx/snippets/tes-login.conf
+# Plain HTTP serves only connection packages (F4).
+sudo cp "$HERE/nginx/tes_http" /etc/nginx/sites-available/tes_http
+sudo ln -sf /etc/nginx/sites-available/tes_http /etc/nginx/sites-enabled/tes_http
+for site in ots_https ots_certificate_enrollment; do
+  fill "$UPSTREAM/nginx/$site" "/etc/nginx/sites-available/$site"
+  sudo ln -sf "/etc/nginx/sites-available/$site" "/etc/nginx/sites-enabled/$site"
+done
+# Rate limits on web sign-in and certificate enrollment (F6).
+sudo sed -i '/server_name opentakserver_443;/a\        include snippets/tes-login.conf;' /etc/nginx/sites-available/ots_https
+sudo sed -i '/server_name opentakserver_8446;/a\    limit_req zone=tes_enroll burst=10 nodelay;' /etc/nginx/sites-available/ots_certificate_enrollment
+sudo grep -q 'tes-login.conf' /etc/nginx/sites-available/ots_https
+sudo grep -q 'zone=tes_enroll' /etc/nginx/sites-available/ots_certificate_enrollment
+for stream in rabbitmq mediamtx; do
+  fill "$UPSTREAM/nginx/$stream" "/etc/nginx/streams-available/$stream"
+  sudo ln -sf "/etc/nginx/streams-available/$stream" "/etc/nginx/streams-enabled/$stream"
+done
+sudo nginx -t
 
 step "Configuring RabbitMQ"
 sudo cp "$UPSTREAM/rabbitmq.conf" /etc/rabbitmq/rabbitmq.conf
@@ -173,17 +225,24 @@ StandardError=append:${OTS_DIR}/logs/opentakserver.log
 WantedBy=multi-user.target
 EOF
 }
-service_unit opentakserver "${VENV}/bin/opentakserver" "Requires=eud_handler.service eud_handler_ssl.service cot_parser.service"
+# No eud_handler.service: OpenTAKServer's plain TCP listener (port 8088) has
+# no authentication, so it is never installed or started (F1).
+if [ -f /etc/systemd/system/eud_handler.service ]; then
+  sudo systemctl disable --now eud_handler >/dev/null 2>&1 || true
+  sudo rm -f /etc/systemd/system/eud_handler.service
+fi
+service_unit opentakserver "${VENV}/bin/opentakserver" "Requires=eud_handler_ssl.service cot_parser.service"
 service_unit cot_parser "${VENV}/bin/cot_parser" "PartOf=opentakserver.service"
-service_unit eud_handler "${VENV}/bin/eud_handler" "PartOf=opentakserver.service"
 service_unit eud_handler_ssl "${VENV}/bin/eud_handler --ssl" "PartOf=opentakserver.service"
 service_unit mediamtx "${OTS_DIR}/mediamtx/mediamtx ${OTS_DIR}/mediamtx/mediamtx.yml" ""
+sudo cp "$HERE/systemd/tes-package-cleanup.service" "$HERE/systemd/tes-package-cleanup.timer" /etc/systemd/system/
 
 step "Starting services"
 sudo systemctl daemon-reload
-sudo systemctl enable --quiet rabbitmq-server postgresql nginx mediamtx opentakserver cot_parser eud_handler eud_handler_ssl
+sudo systemctl enable --quiet rabbitmq-server postgresql nginx mediamtx opentakserver cot_parser eud_handler_ssl tes-package-cleanup.timer
 sudo systemctl restart rabbitmq-server
 sudo systemctl restart nginx mediamtx opentakserver
+sudo systemctl start tes-package-cleanup.timer
 
 # Record what was installed, for the engine's status command.
 cat > "$OTS_DIR/tes-installed.txt" <<EOF

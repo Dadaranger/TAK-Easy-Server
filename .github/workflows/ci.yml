@@ -158,25 +158,40 @@ jobs:
         id: versions
         run: |
           file=engine/TakEasyServer/versions.psd1
-          echo "ots=$(sed -n "s/^ *OpenTAKServer *= *'\(.*\)'/\1/p" $file)" >> "$GITHUB_OUTPUT"
-          echo "ui=$(sed -n "s/^ *WebUI *= *'\(.*\)'/\1/p" $file)" >> "$GITHUB_OUTPUT"
-          echo "mediamtx=$(sed -n "s/^ *MediaMTX *= *'\(.*\)'/\1/p" $file)" >> "$GITHUB_OUTPUT"
+          get() { sed -n "s/^ *$1 *= *'\(.*\)'/\1/p" $file; }
+          {
+            echo "ots=$(get OpenTAKServer)"
+            echo "ui=$(get WebUI)"
+            echo "mediamtx=$(get MediaMTX)"
+            echo "ui_sha=$(get WebUISha256)"
+            echo "mediamtx_sha=$(get MediaMTXSha256)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Free the ports the server needs
         run: |
           sudo systemctl stop mysql apache2 2>/dev/null || true
 
+      - name: A wrong download hash is refused
+        working-directory: engine/linux
+        run: |
+          set +e
+          out=$(bash ./provision.sh "${{ steps.versions.outputs.ots }}" "${{ steps.versions.outputs.ui }}" "${{ steps.versions.outputs.mediamtx }}" \
+            "${{ steps.versions.outputs.ui_sha }}" "0000000000000000000000000000000000000000000000000000000000000000" 2>&1)
+          code=$?
+          echo "$out" | tail -5
+          test $code -ne 0 && echo "$out" | grep -q "Checksum mismatch"
+
       - name: Run provision.sh
         working-directory: engine/linux
-        run: bash ./provision.sh "${{ steps.versions.outputs.ots }}" "${{ steps.versions.outputs.ui }}" "${{ steps.versions.outputs.mediamtx }}"
+        run: bash ./provision.sh "${{ steps.versions.outputs.ots }}" "${{ steps.versions.outputs.ui }}" "${{ steps.versions.outputs.mediamtx }}" "${{ steps.versions.outputs.ui_sha }}" "${{ steps.versions.outputs.mediamtx_sha }}"
 
       - name: Run provision.sh again (repair must be safe)
         working-directory: engine/linux
-        run: bash ./provision.sh "${{ steps.versions.outputs.ots }}" "${{ steps.versions.outputs.ui }}" "${{ steps.versions.outputs.mediamtx }}"
+        run: bash ./provision.sh "${{ steps.versions.outputs.ots }}" "${{ steps.versions.outputs.ui }}" "${{ steps.versions.outputs.mediamtx }}" "${{ steps.versions.outputs.ui_sha }}" "${{ steps.versions.outputs.mediamtx_sha }}"
 
       - name: Check the server
         run: |
-          ports="80 443 8080 8088 8089 8443 8446"
+          ports="80 443 8080 8089 8443 8446"
           # Services need a few seconds to open their ports after a restart.
           for i in $(seq 1 40); do
             missing=""
@@ -188,12 +203,30 @@ jobs:
           done
           sudo ss -ltnp | grep -E ':(80|443|8080|8081|8088|8089|8443|8446) ' || true
           if [ -n "$missing" ]; then echo "::error::Ports not listening after 2 minutes:$missing"; exit 1; fi
-          for s in postgresql rabbitmq-server nginx mediamtx opentakserver eud_handler eud_handler_ssl; do
+          for s in postgresql rabbitmq-server nginx mediamtx opentakserver eud_handler_ssl tes-package-cleanup.timer; do
             echo "$s: $(systemctl is-active "$s")"
             systemctl is-active --quiet "$s"
           done
           curl -skf https://localhost/ | grep -qi '<html'
           echo "Web page: OK"
+
+      - name: Hardening (security review)
+        run: |
+          set -x
+          # F1: no unauthenticated TCP listener
+          if timeout 2 bash -c "</dev/tcp/127.0.0.1/8088" 2>/dev/null; then echo "::error::Port 8088 is open"; exit 1; fi
+          test ! -f /etc/systemd/system/eud_handler.service
+          # F7: this install has its own CA password; F15: strict cookies
+          PY="$HOME/.opentakserver_venv/bin/python3"
+          cfg() { "$PY" engine/linux/tes_config.py "$HOME/ots/config.yml" get "$1"; }
+          test "$(cfg OTS_CA_PASSWORD)" != "atakatak"
+          test "$(cfg SESSION_COOKIE_SAMESITE)" = "Strict"
+          test "$(stat -c %a "$HOME/ots/config.yml")" = "600"
+          # F4: plain HTTP serves only /tes/
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = 301
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/health)" = 301
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/tes/missing.zip)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/)" = 301
 
       - name: Users, devices and connection packages
         working-directory: engine/linux
@@ -201,14 +234,30 @@ jobs:
           set -x
           PY="$HOME/.opentakserver_venv/bin/python3"
           adm() { echo "$1" | "$PY" tes_admin.py | grep '^TES-JSON' | tail -1 | cut -c10-; }
-          adm '{"action":"set-password","username":"administrator","password":"NewAdmin-2026"}' | jq -e '.success'
+          # Sign-in is rate limited (10 a minute, burst 5), so wait and retry on 429.
+          login() {
+            local code
+            for attempt in 1 2 3 4; do
+              code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+                -d "{\"username\":\"administrator\",\"password\":\"$1\"}" https://127.0.0.1/api/login)
+              [ "$code" != 429 ] && break
+              sleep 8
+            done
+            echo "$code"
+          }
+          # F3: the well-known default password never works
+          test "$(login password)" != 200
+          adm '{"action":"set-password","username":"administrator","password":"short-pw"}' | jq -e '.success == false'
+          adm '{"action":"set-password","username":"administrator","password":"NewAdmin-2026-x"}' | jq -e '.success'
           adm '{"action":"add-user","username":"alpha","password":"alpha-pass-1"}' | jq -e '.success'
           adm '{"action":"add-user","username":"alpha","password":"alpha-pass-1"}' | jq -e '.success == false'
           adm '{"action":"add-user","username":"bad name","password":"alpha-pass-1"}' | jq -e '.success == false'
+          adm '{"action":"add-user","username":"chief","password":"short-pw-1","admin":true}' | jq -e '.success == false'
           adm '{"action":"users"}' | jq -e '[.users[].username] | index("alpha") != null'
           adm '{"action":"delete-user","username":"administrator"}' | jq -e '.success == false'
+          adm '{"action":"ca-info"}' | jq -e '.fingerprint | test("^([0-9A-F]{2}:){31}[0-9A-F]{2}$")'
           pkg=$(adm '{"action":"package","username":"alpha","host":"127.0.0.1","serverName":"CI Server"}')
-          echo "$pkg" | jq -e '.success'
+          echo "$pkg" | jq -e '.success and .expiresMinutes == 15 and (.caFingerprint | length) == 95'
           url=$(echo "$pkg" | jq -r .urlPath)
           curl -sf -o /tmp/pkg.zip "http://127.0.0.1:8080$url"
           unzip -l /tmp/pkg.zip
@@ -216,15 +265,24 @@ jobs:
           unzip -l /tmp/pkg.zip | grep -q 'truststore-root.p12'
           unzip -p /tmp/pkg.zip '*/server.pref' | grep -q '127.0.0.1:8089:ssl'
           unzip -p /tmp/pkg.zip '*/server.pref' | grep -q 'enrollForCertificateWithTrust0'
+          if unzip -p /tmp/pkg.zip '*/server.pref' | grep -q 'atakatak'; then echo 'package uses the default CA password'; exit 1; fi
           adm '{"action":"devices"}' | jq -e '.success'
-          login() { curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"username\":\"administrator\",\"password\":\"$1\"}" https://127.0.0.1/api/login; }
-          echo "login with new password: $(login NewAdmin-2026)"
-          echo "login with old password: $(login password)"
-          test "$(login NewAdmin-2026)" = 200
-          test "$(login password)" != 200
+          test "$(login NewAdmin-2026-x)" = 200
+          # F5: packages older than 15 minutes are removed by the timer
+          touch -d '20 minutes ago' "/var/www/html/opentakserver$(dirname "$url")"
+          sudo systemctl start tes-package-cleanup.service
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$url")" = 404
+          pkg=$(adm '{"action":"package","username":"alpha","host":"127.0.0.1","serverName":"CI Server"}')
+          url=$(echo "$pkg" | jq -r .urlPath)
           adm '{"action":"clear-packages"}' | jq -e '.removed >= 1'
-          # The web UI answers unknown paths with its own page, so check it is no longer a zip.
-          test "$(curl -s "http://127.0.0.1:8080$url" | head -c 2)" != "PK"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$url")" = 404
+          # F6: repeated sign-in attempts are refused
+          codes=""
+          for i in $(seq 1 15); do
+            codes="$codes $(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"username":"administrator","password":"guess"}' https://127.0.0.1/api/login)"
+          done
+          echo "codes:$codes"
+          echo "$codes" | grep -q 429
 
       - name: Backup and restore
         working-directory: engine/linux
@@ -232,22 +290,38 @@ jobs:
           set -x
           PY="$HOME/.opentakserver_venv/bin/python3"
           adm() { echo "$1" | "$PY" tes_admin.py | grep '^TES-JSON' | tail -1 | cut -c10-; }
-          bash ./backup.sh /tmp/tes-backup.tar.gz
-          tar -tzf /tmp/tes-backup.tar.gz
+          ca_before=$("$PY" tes_config.py "$HOME/ots/config.yml" get OTS_CA_PASSWORD)
+          # F7: a short passphrase is refused; the file is encrypted
+          if echo "short" | bash ./backup.sh /tmp/tes-backup.tesbackup; then echo "accepted a short passphrase"; exit 1; fi
+          echo "correct-horse-battery" | bash ./backup.sh /tmp/tes-backup.tesbackup
+          file /tmp/tes-backup.tesbackup
+          if tar -tf /tmp/tes-backup.tesbackup 2>/dev/null; then echo "backup is not encrypted"; exit 1; fi
           adm '{"action":"add-user","username":"bravo","password":"bravo-pass-1"}' | jq -e '.success'
           adm '{"action":"delete-user","username":"alpha"}' | jq -e '.success'
-          if bash ./restore.sh /etc/hostname; then echo "restore accepted a non-backup"; exit 1; fi
-          bash ./restore.sh /tmp/tes-backup.tar.gz
+          # F13: wrong passphrase, a changed file, and a non-backup are refused before anything changes
+          if echo "wrong-passphrase" | bash ./restore.sh /tmp/tes-backup.tesbackup; then echo "restore accepted a wrong passphrase"; exit 1; fi
+          cp /tmp/tes-backup.tesbackup /tmp/tampered.tesbackup
+          printf '\x00' | dd of=/tmp/tampered.tesbackup bs=1 seek=4000 conv=notrunc
+          if echo "correct-horse-battery" | bash ./restore.sh /tmp/tampered.tesbackup; then echo "restore accepted a changed file"; exit 1; fi
+          if echo "correct-horse-battery" | bash ./restore.sh /etc/hostname; then echo "restore accepted a non-backup"; exit 1; fi
+          systemctl is-active --quiet opentakserver
+          adm '{"action":"users"}' | jq -e '[.users[].username] | index("bravo") != null'
+          echo "correct-horse-battery" | bash ./restore.sh /tmp/tes-backup.tesbackup
           users=$(adm '{"action":"users"}')
           echo "$users"
           echo "$users" | jq -e '[.users[].username] | index("alpha") != null'
           echo "$users" | jq -e '[.users[].username] | index("bravo") == null'
+          test "$("$PY" tes_config.py "$HOME/ots/config.yml" get OTS_CA_PASSWORD)" = "$ca_before"
           for i in $(seq 1 40); do
             timeout 2 bash -c "</dev/tcp/127.0.0.1/8089" 2>/dev/null && break
             sleep 3
           done
           timeout 2 bash -c "</dev/tcp/127.0.0.1/8089"
           curl -skf https://localhost/ | grep -qi '<html'
+          sleep 10
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"username":"administrator","password":"NewAdmin-2026-x"}' https://127.0.0.1/api/login)
+          echo "login after restore: $code"
+          test "$code" = 200
 
       - name: Watch cot_parser for a minute
         if: always()

@@ -1,0 +1,32 @@
+# TAK Easy Server: plain HTTP (replaces upstream ots_http).
+#
+# Port 80 sends browsers to HTTPS. Port 8080 serves only device connection
+# packages under /tes/, which phones download by QR code. Everything else on
+# 8080 goes to HTTPS, so no sign-in ever crosses the network unencrypted.
+# (Security review F4.)
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name tes_http_80;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 8080 default_server;
+    listen [::]:8080 default_server;
+    server_name tes_http_8080;
+    root /var/www/html/opentakserver;
+    autoindex off;
+
+    location /tes/ {
+        limit_req zone=tes_packages burst=20 nodelay;
+        try_files $uri =404;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}

@@ -26,8 +26,10 @@
       repair-address             Use this PC's current address after it changed
 
     Maintenance
-      backup FILE | restore FILE
-      diagnostics FILE           Save a zip of logs to send when asking for help
+      backup FILE | restore FILE Encrypted backup (asks for a passphrase)
+      diagnostics FILE [-IncludeServerLog]
+                                 Save a zip of logs to send when asking for help
+      ca-info                    Show the fingerprint of the server's certificate authority
       update-check -Version V    Look for a newer TAK Easy Server release
       resume on|off -AppPath P   Reopen the app after a restart (administrator)
       restart-pc                 Restart Windows in 10 seconds
@@ -41,7 +43,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('check', 'install', 'start', 'stop', 'status', 'logs', 'network', 'autostart', 'uninstall',
         'addresses', 'settings', 'users', 'add-user', 'set-password', 'remove-user', 'devices', 'package',
-        'clear-packages', 'repair-address', 'backup', 'restore', 'diagnostics', 'update-check', 'resume',
+        'clear-packages', 'repair-address', 'backup', 'restore', 'diagnostics', 'update-check', 'resume', 'ca-info',
         'restart-pc', 'help')]
     [string]$Command = 'help',
 
@@ -57,6 +59,7 @@ param(
     [string]$Version,
     [string]$AppPath,
     [switch]$Admin,
+    [switch]$IncludeServerLog,
     [switch]$Reinstall,
     [int]$Lines = 100,
     [switch]$Json,
@@ -185,16 +188,28 @@ try {
             $p = New-TesDevicePackage @arguments
             if ($Json) { Write-Result $p }
             else {
-                Write-Host "ATAK: open on the phone: $($p.AtakUrl)"
+                Write-Host "ATAK: open on the phone within $($p.ExpiresMinutes) minutes: $($p.AtakUrl)"
+                Write-Host "Server certificate fingerprint: $($p.CaFingerprint)"
                 Write-Host "iTAK QR text: $($p.ItakQr)"
                 if ($p.SavedPath) { Write-Host "Saved: $($p.SavedPath)" }
             }
         }
         'clear-packages' { $r = Clear-TesDevicePackages; if ($Json) { Write-Result $r } else { Write-Host "Removed $($r.removed) links." } }
         'repair-address' { $s = Repair-TesAddress -Address $Address; if ($Json) { Write-Result $s } else { Show-Status $s } }
-        'backup' { $r = Backup-TesServer -Path (Get-RequiredValue 'a file name'); if ($Json) { Write-Result $r } else { Write-Host "Saved $($r.Path)" } }
-        'restore' { $s = Restore-TesServer -Path (Get-RequiredValue 'a backup file') -Confirm:(-not $Yes); if ($Json) { Write-Result $s } else { Show-Status $s } }
-        'diagnostics' { $r = New-TesDiagnosticReport -Path (Get-RequiredValue 'a file name'); if ($Json) { Write-Result $r } else { Write-Host "Saved $($r.Path)" } }
+        'backup' {
+            $file = Get-RequiredValue 'a file name'
+            $passphrase = Read-Password 'Backup passphrase (at least 10 characters)'
+            $r = Backup-TesServer -Path $file -Passphrase $passphrase
+            if ($Json) { Write-Result $r } else { Write-Host "Saved $($r.Path)" }
+        }
+        'restore' {
+            $file = Get-RequiredValue 'a backup file'
+            $passphrase = Read-Password 'Backup passphrase'
+            $s = Restore-TesServer -Path $file -Passphrase $passphrase -Confirm:(-not $Yes)
+            if ($Json) { Write-Result $s } else { Show-Status $s }
+        }
+        'diagnostics' { $r = New-TesDiagnosticReport -Path (Get-RequiredValue 'a file name') -IncludeServerLog:$IncludeServerLog; if ($Json) { Write-Result $r } else { Write-Host "Saved $($r.Path)" } }
+        'ca-info' { $r = Get-TesCaFingerprint; if ($Json) { Write-Result $r } else { Write-Host "Certificate authority SHA-256: $($r.Fingerprint)" } }
         'update-check' {
             if (-not $Version) { throw 'Give the current version with -Version.' }
             $u = Get-TesUpdate -CurrentVersion $Version

@@ -214,3 +214,26 @@ Describe 'Compare-TesVersion' {
     It 'ignores pre-release tags' { Compare-TesVersion -Current '1.0.0' -Latest 'v1.0.0-beta.1' | Should -Be 0 }
     It 'sees an older release' { Compare-TesVersion -Current '1.2.0' -Latest '1.1.9' | Should -Be -1 }
 }
+
+Describe 'Select-TesNetworkMode with the Hyper-V firewall' {
+    It 'falls back to port forwarding when rules cannot be limited to private networks' {
+        Select-TesNetworkMode -Build 26100 -HyperVProfiles $false | Should -Be 'PortProxy'
+    }
+    It 'refuses Mirrored when rules cannot be limited to private networks' {
+        { Select-TesNetworkMode -Build 26100 -Requested Mirrored -HyperVProfiles $false } | Should -Throw '*profiles*'
+    }
+}
+
+Describe 'Test-TesAdminOnlyWritable' -Skip:(-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
+    It 'accepts a Windows system file' {
+        Test-TesAdminOnlyWritable -Path (Join-Path $env:SystemRoot 'System32\cmd.exe') | Should -BeTrue
+    }
+    It 'accepts the Windows folder' {
+        Test-TesAdminOnlyWritable -Path $env:SystemRoot | Should -BeTrue
+    }
+    It 'refuses a file the current user can change' {
+        $file = Join-Path $TestDrive 'tes.ps1'
+        Set-Content -LiteralPath $file -Value '# test'
+        Test-TesAdminOnlyWritable -Path $file | Should -BeFalse
+    }
+}

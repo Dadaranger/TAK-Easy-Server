@@ -1,0 +1,6 @@
+[Unit]
+Description=TAK Easy Server: remove device connection packages older than 15 minutes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/find /var/www/html/opentakserver/tes -mindepth 1 -maxdepth 1 -mmin +15 -exec rm -rf {} +
