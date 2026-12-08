@@ -32,7 +32,8 @@ pg psql -qc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datnam
 pg dropdb --if-exists ots
 pg createdb --owner=ots ots
 pg psql -d ots -qc 'GRANT ALL ON SCHEMA public TO ots;'
-# Extensions need a superuser: create PostGIS here and leave it out of the
+# Extensions need a superuser: create PostGIS here and leave it (and its
+# built-in spatial_ref_sys rows) out of the
 # restore, which runs as the ots role so ots owns every restored object.
 pg psql -d ots -qc 'CREATE EXTENSION IF NOT EXISTS postgis;'
 # The postgres user cannot open files in this script's private folder, so
@@ -40,7 +41,7 @@ pg psql -d ots -qc 'CREATE EXTENSION IF NOT EXISTS postgis;'
 PGWORK="$(cd /tmp && sudo -u postgres mktemp -d)"
 trap 'rm -rf "$WORK"; sudo rm -rf "$PGWORK"' EXIT
 sudo install -o postgres -m 600 "$WORK/db.dump" "$PGWORK/db.dump"
-pg pg_restore --list "$PGWORK/db.dump" | grep -v -E ' EXTENSION | COMMENT - EXTENSION ' | sudo -u postgres tee "$PGWORK/restore.list" >/dev/null
+pg pg_restore --list "$PGWORK/db.dump" | grep -v -E ' EXTENSION | COMMENT - EXTENSION | TABLE DATA public spatial_ref_sys ' | sudo -u postgres tee "$PGWORK/restore.list" >/dev/null
 if ! pg pg_restore --no-owner --role=ots --exit-on-error --single-transaction \
      --use-list="$PGWORK/restore.list" --dbname=ots "$PGWORK/db.dump" 2> "$WORK/restore.err"; then
   cat "$WORK/restore.err" >&2
