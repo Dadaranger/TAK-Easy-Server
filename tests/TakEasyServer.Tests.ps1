@@ -151,3 +151,66 @@ Describe 'State file' {
         Read-TesState -Path (Join-Path $TestDrive 'missing.json') | Should -BeNullOrEmpty
     }
 }
+
+Describe 'ConvertTo-TesWslPath' {
+    It 'maps a drive path to /mnt' {
+        ConvertTo-TesWslPath -Path 'C:\Users\Lei Wu\Desktop\backup.tar.gz' | Should -Be '/mnt/c/Users/Lei Wu/Desktop/backup.tar.gz'
+    }
+    It 'handles a drive root and forward slashes' {
+        ConvertTo-TesWslPath -Path 'D:\' | Should -Be '/mnt/d'
+        ConvertTo-TesWslPath -Path 'E:/data/' | Should -Be '/mnt/e/data'
+    }
+    It 'refuses network paths' {
+        { ConvertTo-TesWslPath -Path '\\server\share' } | Should -Throw
+    }
+}
+
+Describe 'ConvertFrom-TesJsonLine' {
+    It 'reads the last TES-JSON line among other output' {
+        $result = ConvertFrom-TesJsonLine -Lines @('noise', 'TES-JSON {"success": false}', 'more', 'TES-JSON {"success": true, "n": 2}')
+        $result.success | Should -BeTrue
+        $result.n | Should -Be 2
+    }
+    It 'returns nothing when there is no TES-JSON line' {
+        ConvertFrom-TesJsonLine -Lines @('a', 'b') | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-TesUsername' {
+    It 'accepts <_>' -ForEach @('alpha', 'team.lead', 'unit-7_b', 'A1') {
+        Test-TesUsername $_ | Should -BeTrue
+    }
+    It 'rejects <_>' -ForEach @('', '-dash', 'has space', 'semi;colon', ('x' * 65)) {
+        Test-TesUsername $_ | Should -BeFalse
+    }
+}
+
+Describe 'Address handling' {
+    It 'keeps the saved address while the PC still has it' {
+        Select-TesPrimaryAddress -Saved '10.0.0.5' -Available @('192.168.1.20', '10.0.0.5') | Should -Be '10.0.0.5'
+        Test-TesAddressChanged -Saved '10.0.0.5' -Available @('192.168.1.20', '10.0.0.5') | Should -BeFalse
+    }
+    It 'falls back to the first address and reports a change' {
+        Select-TesPrimaryAddress -Saved '10.0.0.5' -Available @('192.168.1.20') | Should -Be '192.168.1.20'
+        Test-TesAddressChanged -Saved '10.0.0.5' -Available @('192.168.1.20') | Should -BeTrue
+    }
+    It 'reports no change before an address was ever saved' {
+        Test-TesAddressChanged -Saved $null -Available @('192.168.1.20') | Should -BeFalse
+    }
+    It 'returns nothing when the PC has no address' {
+        Select-TesPrimaryAddress -Saved $null -Available @() | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Format-TesItakQr' {
+    It 'builds the iTAK server string and strips commas from the name' {
+        Format-TesItakQr -ServerName 'Team, North' -Address '192.168.1.20' | Should -Be 'Team  North,192.168.1.20,8089,SSL'
+    }
+}
+
+Describe 'Compare-TesVersion' {
+    It 'sees a newer release' { Compare-TesVersion -Current '0.2.0' -Latest 'v0.3.0' | Should -Be 1 }
+    It 'sees the same release' { Compare-TesVersion -Current '1.0.0' -Latest 'v1.0.0' | Should -Be 0 }
+    It 'ignores pre-release tags' { Compare-TesVersion -Current '1.0.0' -Latest 'v1.0.0-beta.1' | Should -Be 0 }
+    It 'sees an older release' { Compare-TesVersion -Current '1.2.0' -Latest '1.1.9' | Should -Be -1 }
+}

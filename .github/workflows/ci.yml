@@ -56,9 +56,20 @@ jobs:
           Import-Module Pester -MinimumVersion 5.5.0
           Invoke-Pester -Path tests -Output Detailed -CI
 
-      - name: Prerequisite check runs
+      - name: Command line runs
         shell: powershell
-        run: .\engine\tes.ps1 check -Json
+        run: |
+          .\engine\tes.ps1 check -Json
+          .\engine\tes.ps1 addresses -Json
+          .\engine\tes.ps1 status -Json
+          $env:TES_MACHINE = '1'
+          $out = .\engine\tes.ps1 status
+          $out
+          if (-not ($out | Where-Object { $_ -like 'TES-RESULT *' })) { throw 'No TES-RESULT line in machine mode.' }
+          $out = .\engine\tes.ps1 users
+          $out
+          if (-not ($out | Where-Object { $_ -like 'TES-ERROR *' })) { throw 'Expected TES-ERROR when the server is not installed.' }
+          $global:LASTEXITCODE = 0
 
   linux-scripts:
     name: Server scripts (shellcheck)
@@ -117,6 +128,58 @@ jobs:
           done
           curl -skf https://localhost/ | grep -qi '<html'
           echo "Web page: OK"
+
+      - name: Users, devices and connection packages
+        working-directory: engine/linux
+        run: |
+          set -x
+          PY="$HOME/.opentakserver_venv/bin/python3"
+          adm() { echo "$1" | "$PY" tes_admin.py | grep '^TES-JSON' | tail -1 | cut -c10-; }
+          adm '{"action":"set-password","username":"administrator","password":"NewAdmin-2026"}' | jq -e '.success'
+          adm '{"action":"add-user","username":"alpha","password":"alpha-pass-1"}' | jq -e '.success'
+          adm '{"action":"add-user","username":"alpha","password":"alpha-pass-1"}' | jq -e '.success == false'
+          adm '{"action":"add-user","username":"bad name","password":"alpha-pass-1"}' | jq -e '.success == false'
+          adm '{"action":"users"}' | jq -e '[.users[].username] | index("alpha") != null'
+          adm '{"action":"delete-user","username":"administrator"}' | jq -e '.success == false'
+          pkg=$(adm '{"action":"package","username":"alpha","host":"127.0.0.1","serverName":"CI Server"}')
+          echo "$pkg" | jq -e '.success'
+          url=$(echo "$pkg" | jq -r .urlPath)
+          curl -sf -o /tmp/pkg.zip "http://127.0.0.1:8080$url"
+          unzip -l /tmp/pkg.zip
+          unzip -l /tmp/pkg.zip | grep -q 'MANIFEST/manifest.xml'
+          unzip -l /tmp/pkg.zip | grep -q 'truststore-root.p12'
+          unzip -p /tmp/pkg.zip '*/server.pref' | grep -q '127.0.0.1:8089:ssl'
+          unzip -p /tmp/pkg.zip '*/server.pref' | grep -q 'enrollForCertificateWithTrust0'
+          adm '{"action":"devices"}' | jq -e '.success'
+          login() { curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"username\":\"administrator\",\"password\":\"$1\"}" https://127.0.0.1/api/login; }
+          echo "login with new password: $(login NewAdmin-2026)"
+          echo "login with old password: $(login password)"
+          test "$(login NewAdmin-2026)" = 200
+          test "$(login password)" != 200
+          adm '{"action":"clear-packages"}' | jq -e '.removed >= 1'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$url")" != 200
+
+      - name: Backup and restore
+        working-directory: engine/linux
+        run: |
+          set -x
+          PY="$HOME/.opentakserver_venv/bin/python3"
+          adm() { echo "$1" | "$PY" tes_admin.py | grep '^TES-JSON' | tail -1 | cut -c10-; }
+          bash ./backup.sh /tmp/tes-backup.tar.gz
+          tar -tzf /tmp/tes-backup.tar.gz
+          adm '{"action":"add-user","username":"bravo","password":"bravo-pass-1"}' | jq -e '.success'
+          adm '{"action":"delete-user","username":"alpha"}' | jq -e '.success'
+          bash ./restore.sh /tmp/tes-backup.tar.gz
+          users=$(adm '{"action":"users"}')
+          echo "$users"
+          echo "$users" | jq -e '[.users[].username] | index("alpha") != null'
+          echo "$users" | jq -e '[.users[].username] | index("bravo") == null'
+          for i in $(seq 1 40); do
+            timeout 2 bash -c "</dev/tcp/127.0.0.1/8089" 2>/dev/null && break
+            sleep 3
+          done
+          timeout 2 bash -c "</dev/tcp/127.0.0.1/8089"
+          curl -skf https://localhost/ | grep -qi '<html'
 
       - name: Watch cot_parser for a minute
         if: always()

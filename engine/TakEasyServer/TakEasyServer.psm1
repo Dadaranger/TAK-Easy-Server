@@ -17,6 +17,7 @@ $script:MirroredMinBuild = 22621
 $script:WslMinBuild = 19041
 $script:FirewallRuleName = 'TakEasyServer'
 $script:AutostartTaskName = 'TAK Easy Server'
+$script:ResumeTaskName = 'TAK Easy Server setup'
 $script:ServiceUser = 'ots'
 $script:Services = @('postgresql', 'rabbitmq-server', 'nginx', 'mediamtx', 'opentakserver', 'cot_parser', 'eud_handler', 'eud_handler_ssl')
 
@@ -161,10 +162,59 @@ function ConvertTo-TesUnixText {
 # ---------------------------------------------------------------------------
 # Low-level helpers
 
+function Test-TesMachineOutput {
+    # The desktop app sets TES_MACHINE=1 and reads TES-* lines from stdout.
+    return ($env:TES_MACHINE -eq '1')
+}
+
 function Write-TesStep {
-    # One line per step. The wizard reads lines starting with 'TES-STEP'.
+    # One line per step of a long task.
     param([string]$Text)
-    Write-Information "TES-STEP $Text" -InformationAction Continue
+    if (Test-TesMachineOutput) {
+        [Console]::Out.WriteLine("TES-STEP $Text")
+        [Console]::Out.Flush()
+    }
+    else { Write-Host "== $Text" -ForegroundColor Cyan }
+}
+
+function Write-TesLog {
+    # Detail lines: shown under "Show details" in the app, verbose on the command line.
+    param([string]$Text)
+    if (Test-TesMachineOutput) {
+        [Console]::Out.WriteLine("TES-LOG $Text")
+        [Console]::Out.Flush()
+    }
+    else { Write-Verbose $Text }
+}
+
+function ConvertTo-TesWslPath {
+    # C:\Users\Lei\Desktop -> /mnt/c/Users/Lei/Desktop
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    $match = [regex]::Match($Path, '^([A-Za-z]):[\\/]?(.*)$')
+    if (-not $match.Success) { throw "Not a Windows drive path: $Path" }
+    $rest = $match.Groups[2].Value.Replace('\', '/').TrimEnd('/')
+    $result = '/mnt/' + $match.Groups[1].Value.ToLowerInvariant()
+    if ($rest) { $result += '/' + $rest }
+    return $result
+}
+
+function ConvertFrom-TesJsonLine {
+    # Returns the object from the last 'TES-JSON {...}' line, or $null.
+    [CmdletBinding()]
+    param([AllowNull()] [AllowEmptyCollection()] [string[]]$Lines)
+    $found = $null
+    foreach ($line in @($Lines)) {
+        if ($line -and $line.StartsWith('TES-JSON ')) { $found = $line.Substring(9) }
+    }
+    if (-not $found) { return $null }
+    return ($found | ConvertFrom-Json)
+}
+
+function Test-TesUsername {
+    [CmdletBinding()]
+    param([AllowEmptyString()] [string]$Name)
+    return [bool]($Name -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 }
 
 function Test-TesAdministrator {
@@ -243,16 +293,25 @@ function Invoke-TesWslScript {
         [Parameter(Mandatory)] [string]$LogPath
     )
     $config = Get-TesConfig
+    $logFolder = Split-Path -Parent $LogPath
+    if (-not (Test-Path -LiteralPath $logFolder)) { New-Item -ItemType Directory -Path $logFolder -Force | Out-Null }
     $wslArguments = @('-d', $config.DistroName, '-u', $User, '--cd', $config.StagingDir, '--', 'bash', "./$Script") + $Arguments
+    $json = $null
     & wsl.exe @wslArguments 2>&1 | ForEach-Object {
         $line = [string]$_
         Add-Content -LiteralPath $LogPath -Value $line
-        if ($line -like 'TES-STEP *') { Write-TesStep $line.Substring(9) }
-        else { Write-Verbose $line }
+        if ($line -like 'TES-STEP-OK*') { }
+        elseif ($line -like 'TES-STEP *') { Write-TesStep $line.Substring(9) }
+        elseif ($line -like 'TES-JSON *') { $json = $line }
+        else { Write-TesLog $line }
     }
-    if ($LASTEXITCODE -ne 0) {
-        throw "Step '$Script' failed (exit code $LASTEXITCODE). See the log: $LogPath"
+    $code = $LASTEXITCODE
+    $result = ConvertFrom-TesJsonLine -Lines @($json)
+    if ($code -ne 0) {
+        if ($result -and ($result.PSObject.Properties.Name -contains 'error')) { throw $result.error }
+        throw "Step '$Script' failed (exit code $code). See the log: $LogPath"
     }
+    return $result
 }
 
 function Copy-TesLinuxFiles {
@@ -441,6 +500,7 @@ function Start-TesServer {
     param([int]$TimeoutSeconds = 120)
     $config = Get-TesConfig
     if (-not (Test-TesInstalled)) { throw 'The server is not installed.' }
+    Copy-TesLinuxFiles
 
     # WSL stops an environment soon after its last process ends, so a hidden
     # process holds it open while the server should run.
@@ -503,15 +563,57 @@ function Get-TesStatus {
         }
     }
 
+    $addresses = @(Get-TesLanAddresses)
+    $saved = Get-TesStateValue -State $state -Name 'Address'
     [pscustomobject]@{
-        Installed   = $installed
-        Running     = [bool]$running
-        NetworkMode = $(if ($state) { $state.NetworkMode } else { $null })
-        Addresses   = @(Get-TesLanAddresses)
-        Services    = [pscustomobject]$services
-        Versions    = $versions
-        Distro      = $config.DistroName
+        Installed      = $installed
+        Running        = [bool]$running
+        PendingInstall = [bool](Get-TesStateValue -State $state -Name 'PendingInstall')
+        NetworkMode    = Get-TesStateValue -State $state -Name 'NetworkMode'
+        ServerName     = $(if (Get-TesStateValue -State $state -Name 'ServerName') { $state.ServerName } else { 'TAK Easy Server' })
+        Address        = Select-TesPrimaryAddress -Saved $saved -Available $addresses
+        SavedAddress   = $saved
+        AddressChanged = Test-TesAddressChanged -Saved $saved -Available $addresses
+        Addresses      = $addresses
+        AdminPasswordSet = [bool](Get-TesStateValue -State $state -Name 'AdminPasswordSet')
+        Autostart      = [bool](Get-TesStateValue -State $state -Name 'Autostart')
+        Services       = [pscustomobject]$services
+        Versions       = $versions
+        Distro         = $config.DistroName
     }
+}
+
+function Get-TesStateValue {
+    # Reads one value from the state object without tripping strict mode.
+    param($State, [string]$Name)
+    if ($null -eq $State) { return $null }
+    if ($State.PSObject.Properties.Name -contains $Name) { return $State.$Name }
+    return $null
+}
+
+function Select-TesPrimaryAddress {
+    # The address devices should use: the saved one while it is still on this
+    # PC, otherwise the first real network address.
+    [CmdletBinding()]
+    param(
+        [AllowNull()] [AllowEmptyString()] [string]$Saved,
+        [AllowNull()] [AllowEmptyCollection()] [string[]]$Available
+    )
+    $list = @($Available | Where-Object { $_ })
+    if ($Saved -and ($list -contains $Saved)) { return $Saved }
+    if ($list.Count -gt 0) { return $list[0] }
+    return $null
+}
+
+function Test-TesAddressChanged {
+    # True when devices were set up for an address this PC no longer has.
+    [CmdletBinding()]
+    param(
+        [AllowNull()] [AllowEmptyString()] [string]$Saved,
+        [AllowNull()] [AllowEmptyCollection()] [string[]]$Available
+    )
+    if (-not $Saved) { return $false }
+    return -not (@($Available) -contains $Saved)
 }
 
 function Get-TesLog {
@@ -535,9 +637,12 @@ function Enable-TesAutostart {
     $command = Join-Path (Split-Path $script:ModuleRoot -Parent) 'tes.ps1'
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$command`" start"
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    # Highest: port forwarding is refreshed at start, which needs administrator rights.
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-    Register-ScheduledTask -TaskName $script:AutostartTaskName -Action $action -Trigger $trigger -Settings $settings `
+    Register-ScheduledTask -TaskName $script:AutostartTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
         -Description "Starts TAK Easy Server ($($config.DistroName)) at sign-in." -Force | Out-Null
     Save-TesState @{ Autostart = $true }
 }
@@ -618,11 +723,14 @@ function Install-TesServer {
     Write-TesStep 'Opening the network path'
     Enable-TesNetworkPath -Mode $mode
 
+    $primary = Select-TesPrimaryAddress -Saved (Get-TesStateValue -State (Read-TesState) -Name 'Address') -Available @(Get-TesLanAddresses)
     Save-TesState @{
         PendingInstall = $false
         InstalledAt    = (Get-Date).ToString('o')
         Versions       = $script:Versions
+        Address        = $primary
     }
+    Unregister-TesResume
 
     Write-TesStep 'Starting the server'
     return Start-TesServer
@@ -641,6 +749,7 @@ function Uninstall-TesServer {
     if (-not $PSCmdlet.ShouldProcess($config.DistroName, 'Remove the server and all its data')) { return }
 
     Disable-TesAutostart
+    Unregister-TesResume
     Stop-TesServer
     if (Test-TesInstalled) { & wsl.exe --unregister $config.DistroName *> $null }
     Disable-TesNetworkPath
@@ -658,13 +767,324 @@ function Uninstall-TesServer {
     }
 }
 
+# ---------------------------------------------------------------------------
+# Settings, users and devices
+
+function Set-TesSettings {
+    <#
+    .SYNOPSIS
+        Saves the server name and the address devices should use.
+    #>
+    [CmdletBinding()]
+    param([string]$ServerName, [string]$Address)
+    $values = @{}
+    if ($PSBoundParameters.ContainsKey('ServerName')) {
+        $name = $ServerName.Trim()
+        if (-not $name) { throw 'The server name cannot be empty.' }
+        if ($name.Length -gt 40) { throw 'Keep the server name to 40 characters or fewer.' }
+        $values.ServerName = $name
+    }
+    if ($PSBoundParameters.ContainsKey('Address')) {
+        if ($Address -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Not an IPv4 address: $Address" }
+        $values.Address = $Address
+    }
+    if ($values.Count) { Save-TesState $values }
+    return Get-TesStatus
+}
+
+function Get-TesAddressList {
+    <#
+    .SYNOPSIS
+        The network connections devices could reach this PC on.
+    #>
+    [CmdletBinding()]
+    param()
+    $list = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+    $keep = @(Select-TesLanAddress -Addresses $list)
+    return @($list | Where-Object { $keep -contains $_.IPAddress } | ForEach-Object {
+        $adapter = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue
+        $connection = Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue
+        [pscustomobject]@{
+            Address     = $_.IPAddress
+            Interface   = $_.InterfaceAlias
+            Description = $(if ($adapter) { $adapter.InterfaceDescription } else { $null })
+            Network     = $(if ($connection) { $connection.Name } else { $null })
+            Category    = $(if ($connection) { [string]$connection.NetworkCategory } else { $null })
+            Manual      = ([string]$_.PrefixOrigin -eq 'Manual')
+        }
+    })
+}
+
+function Invoke-TesAdmin {
+    # Sends one request to tes_admin.py inside the server environment.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [hashtable]$Request)
+    $config = Get-TesConfig
+    if (-not (Test-TesInstalled)) { throw 'The server is not installed.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $config.StagingDir 'tes_admin.py'))) { Copy-TesLinuxFiles }
+    $python = "/home/$($script:ServiceUser)/.opentakserver_venv/bin/python3"
+    $json = $Request | ConvertTo-Json -Compress -Depth 5
+    $previous = $OutputEncoding
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    try {
+        $output = $json | & wsl.exe -d $config.DistroName -u $script:ServiceUser --cd $config.StagingDir -- $python tes_admin.py 2>&1
+    }
+    finally { $OutputEncoding = $previous }
+    $lines = @($output | ForEach-Object { [string]$_ })
+    $result = ConvertFrom-TesJsonLine -Lines $lines
+    if (-not $result) { throw "The server did not answer. Is it running?`n$($lines -join "`n")" }
+    if (-not $result.success) { throw $result.error }
+    return $result
+}
+
+function Get-TesUser {
+    [CmdletBinding()]
+    param()
+    return @((Invoke-TesAdmin @{ action = 'users' }).users)
+}
+
+function Add-TesUser {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Username,
+        [Parameter(Mandatory)] [string]$Password,
+        [switch]$Administrator
+    )
+    if (-not (Test-TesUsername $Username)) { throw 'Usernames use letters, numbers, dots, dashes or underscores, up to 64 characters.' }
+    if ($Password.Length -lt 8) { throw 'Passwords need at least 8 characters.' }
+    Invoke-TesAdmin @{ action = 'add-user'; username = $Username; password = $Password; admin = [bool]$Administrator } | Out-Null
+    return Get-TesUser
+}
+
+function Set-TesUserPassword {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Username,
+        [Parameter(Mandatory)] [string]$Password
+    )
+    if ($Password.Length -lt 8) { throw 'Passwords need at least 8 characters.' }
+    if ($Username -eq 'administrator' -and $Password -eq 'password') { throw 'Choose a password other than the default one.' }
+    Invoke-TesAdmin @{ action = 'set-password'; username = $Username; password = $Password } | Out-Null
+    if ($Username -eq 'administrator') { Save-TesState @{ AdminPasswordSet = $true } }
+    return [pscustomobject]@{ Username = $Username; Changed = $true }
+}
+
+function Remove-TesUser {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Username)
+    Invoke-TesAdmin @{ action = 'delete-user'; username = $Username } | Out-Null
+    return Get-TesUser
+}
+
+function Get-TesDevice {
+    [CmdletBinding()]
+    param()
+    return @((Invoke-TesAdmin @{ action = 'devices' }).devices)
+}
+
+function Format-TesItakQr {
+    # The string iTAK reads from a QR code: name,address,port,protocol
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$ServerName,
+        [Parameter(Mandatory)] [string]$Address,
+        [int]$Port = 8089
+    )
+    $name = ($ServerName -replace '[,\r\n]', ' ').Trim()
+    return "$name,$Address,$Port,SSL"
+}
+
+function New-TesDevicePackage {
+    <#
+    .SYNOPSIS
+        Makes a connection package for one user and returns what each kind of
+        device needs: a download link for ATAK (shown as a QR code), the iTAK
+        QR text, and the saved file for WinTAK.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Username,
+        [string]$SaveTo
+    )
+    $status = Get-TesStatus
+    if (-not $status.Address) { throw 'This PC has no network address devices can reach. Connect it to Wi-Fi or Ethernet.' }
+    $request = @{ action = 'package'; username = $Username; host = $status.Address; serverName = $status.ServerName }
+    if ($SaveTo) {
+        if (-not (Test-Path -LiteralPath $SaveTo)) { New-Item -ItemType Directory -Path $SaveTo -Force | Out-Null }
+        $request.copyTo = ConvertTo-TesWslPath -Path (Resolve-Path -LiteralPath $SaveTo).ProviderPath
+    }
+    $result = Invoke-TesAdmin $request
+    if (-not $status.SavedAddress) { Save-TesState @{ Address = $status.Address } }
+    [pscustomobject]@{
+        Username  = $Username
+        Address   = $status.Address
+        ServerName = $status.ServerName
+        AtakUrl   = "http://$($status.Address):8080$($result.urlPath)"
+        ItakQr    = Format-TesItakQr -ServerName $status.ServerName -Address $status.Address -Port $result.sslPort
+        FileName  = $result.fileName
+        SavedPath = $(if ($SaveTo) { Join-Path $SaveTo $result.fileName } else { $null })
+    }
+}
+
+function Clear-TesDevicePackages {
+    <#
+    .SYNOPSIS
+        Removes every connection package link, so old QR codes stop working.
+    #>
+    [CmdletBinding()]
+    param()
+    return Invoke-TesAdmin @{ action = 'clear-packages' }
+}
+
+function Repair-TesAddress {
+    <#
+    .SYNOPSIS
+        After the PC's address changed: saves the new address, refreshes the
+        network path and removes old connection packages. Devices then need a
+        new package.
+    #>
+    [CmdletBinding()]
+    param([string]$Address)
+    $status = Get-TesStatus
+    $new = $(if ($Address) { $Address } else { $status.Address })
+    if (-not $new) { throw 'This PC has no network address devices can reach.' }
+    Save-TesState @{ Address = $new }
+    if (Test-TesAdministrator) { Enable-TesNetworkPath }
+    if ($status.Running) { Clear-TesDevicePackages | Out-Null }
+    return Get-TesStatus
+}
+
+# ---------------------------------------------------------------------------
+# Backup, diagnostics, updates
+
+function Backup-TesServer {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    $config = Get-TesConfig
+    if (-not (Test-TesInstalled)) { throw 'The server is not installed.' }
+    if (-not (Get-TesKeeperProcess)) { throw 'Start the server before making a backup.' }
+    Copy-TesLinuxFiles
+    $full = [IO.Path]::GetFullPath($Path)
+    $log = Join-Path $config.LogDir ("backup-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+    Invoke-TesWslScript -Script 'backup.sh' -Arguments @((ConvertTo-TesWslPath -Path $full)) -LogPath $log | Out-Null
+    [pscustomobject]@{ Path = $full; Bytes = (Get-Item -LiteralPath $full).Length }
+}
+
+function Restore-TesServer {
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+    param([Parameter(Mandatory)] [string]$Path)
+    $config = Get-TesConfig
+    if (-not (Test-TesInstalled)) { throw 'The server is not installed.' }
+    if (-not (Get-TesKeeperProcess)) { throw 'Start the server before restoring a backup.' }
+    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if (-not $PSCmdlet.ShouldProcess($full, 'Replace the server data with this backup')) { return }
+    Copy-TesLinuxFiles
+    $log = Join-Path $config.LogDir ("restore-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+    Invoke-TesWslScript -Script 'restore.sh' -Arguments @((ConvertTo-TesWslPath -Path $full)) -LogPath $log | Out-Null
+    return Get-TesStatus
+}
+
+function New-TesDiagnosticReport {
+    <#
+    .SYNOPSIS
+        Saves a zip with logs and status to send when asking for help.
+        It holds no passwords.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Path)
+    $config = Get-TesConfig
+    $work = Join-Path ([IO.Path]::GetTempPath()) ("tes-diag-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work -Force | Out-Null
+    try {
+        $info = [ordered]@{
+            Created  = (Get-Date).ToString('o')
+            Windows  = [Environment]::OSVersion.VersionString
+            Build    = Get-TesWindowsBuild
+            Versions = $script:Versions
+        }
+        $info | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $work 'system.json') -Encoding UTF8
+        try { Test-TesPrerequisites | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $work 'checks.json') -Encoding UTF8 } catch { $_ | Out-String | Set-Content (Join-Path $work 'checks-error.txt') }
+        try { Get-TesStatus | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $work 'status.json') -Encoding UTF8 } catch { $_ | Out-String | Set-Content (Join-Path $work 'status-error.txt') }
+        try { & wsl.exe --version 2>&1 | Out-String | Set-Content -LiteralPath (Join-Path $work 'wsl-version.txt') } catch { }
+        try { & netsh.exe interface portproxy show v4tov4 2>&1 | Out-String | Set-Content -LiteralPath (Join-Path $work 'portproxy.txt') } catch { }
+        if (Test-Path -LiteralPath $config.StatePath) { Copy-Item -LiteralPath $config.StatePath -Destination $work }
+        if (Test-Path -LiteralPath $config.LogDir) { Copy-Item -LiteralPath $config.LogDir -Destination (Join-Path $work 'logs') -Recurse }
+        if ((Test-TesInstalled) -and (Get-TesKeeperProcess)) {
+            try { Get-TesLog -Lines 500 | Set-Content -LiteralPath (Join-Path $work 'server.log') } catch { }
+        }
+        $full = [IO.Path]::GetFullPath($Path)
+        if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Force }
+        Compress-Archive -Path (Join-Path $work '*') -DestinationPath $full
+        return [pscustomobject]@{ Path = $full }
+    }
+    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Compare-TesVersion {
+    # 1 when Latest is newer than Current, 0 when equal, -1 when older.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Current, [Parameter(Mandatory)] [string]$Latest)
+    $a = [version](($Current -replace '^v', '') -replace '[-+].*$', '')
+    $b = [version](($Latest -replace '^v', '') -replace '[-+].*$', '')
+    return $b.CompareTo($a)
+}
+
+function Get-TesUpdate {
+    <#
+    .SYNOPSIS
+        Checks GitHub for a newer release of TAK Easy Server. Never installs anything.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$CurrentVersion)
+    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/Dadaranger/TAK-Easy-Server/releases/latest' `
+        -Headers @{ 'User-Agent' = 'TAK-Easy-Server' } -UseBasicParsing
+    $newer = (Compare-TesVersion -Current $CurrentVersion -Latest $release.tag_name) -gt 0
+    [pscustomobject]@{
+        Current         = $CurrentVersion
+        Latest          = $release.tag_name
+        UpdateAvailable = $newer
+        Url             = $release.html_url
+        Notes           = $release.body
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Resume setup after a restart
+
+function Register-TesResume {
+    <#
+    .SYNOPSIS
+        Reopens the app once, with administrator rights, at the next sign-in.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string]$Command, [string]$Arguments = '--resume')
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $action = New-ScheduledTaskAction -Execute $Command -Argument $Arguments
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+    Register-ScheduledTask -TaskName $script:ResumeTaskName -Action $action -Trigger $trigger -Principal $principal `
+        -Description 'Continues TAK Easy Server setup after the restart.' -Force | Out-Null
+}
+
+function Unregister-TesResume {
+    [CmdletBinding()]
+    param()
+    Unregister-ScheduledTask -TaskName $script:ResumeTaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+
 Export-ModuleMember -Function @(
     'Get-TesConfig', 'Read-TesState', 'Save-TesState',
     'ConvertFrom-WslList', 'Select-TesNetworkMode', 'Update-WslConfigText',
     'Get-Sha256FromSums', 'Select-TesLanAddress', 'ConvertTo-TesUnixText',
+    'ConvertTo-TesWslPath', 'ConvertFrom-TesJsonLine', 'Test-TesUsername',
+    'Select-TesPrimaryAddress', 'Test-TesAddressChanged', 'Format-TesItakQr', 'Compare-TesVersion',
     'Test-TesPrerequisites', 'Test-TesInstalled', 'Test-TesAdministrator',
-    'Get-TesLanAddresses', 'Enable-TesNetworkPath', 'Disable-TesNetworkPath',
+    'Get-TesLanAddresses', 'Get-TesAddressList', 'Enable-TesNetworkPath', 'Disable-TesNetworkPath',
     'Start-TesServer', 'Stop-TesServer', 'Get-TesStatus', 'Get-TesLog',
     'Enable-TesAutostart', 'Disable-TesAutostart',
-    'Install-TesServer', 'Uninstall-TesServer'
+    'Install-TesServer', 'Uninstall-TesServer',
+    'Set-TesSettings', 'Get-TesUser', 'Add-TesUser', 'Set-TesUserPassword', 'Remove-TesUser', 'Get-TesDevice',
+    'New-TesDevicePackage', 'Clear-TesDevicePackages', 'Repair-TesAddress',
+    'Backup-TesServer', 'Restore-TesServer', 'New-TesDiagnosticReport', 'Get-TesUpdate',
+    'Register-TesResume', 'Unregister-TesResume'
 )

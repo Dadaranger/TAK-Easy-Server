@@ -144,6 +144,9 @@ if [ ! -f /var/www/html/opentakserver/index.html ]; then
   echo "The web interface archive did not contain opentakserver/index.html." >&2
   exit 1
 fi
+# Folder for device connection packages, served at http://<address>:8080/tes/
+sudo mkdir -p /var/www/html/opentakserver/tes
+sudo chown "$(id -un):$(id -gn)" /var/www/html/opentakserver/tes
 
 step "Configuring RabbitMQ"
 sudo cp "$UPSTREAM/rabbitmq.conf" /etc/rabbitmq/rabbitmq.conf
