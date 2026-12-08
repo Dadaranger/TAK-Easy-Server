@@ -6,6 +6,7 @@
 //   changed          installed, the PC's address changed
 //   restart          install that needs a Windows restart
 //   error            install that fails
+// Add &clean to hide the preview label (for documentation screenshots).
 'use strict';
 
 (function () {
@@ -114,6 +115,7 @@
     open: async (options) => (options.directory ? 'C:\\Users\\Lei\\Desktop' : 'C:\\Users\\Lei\\Documents\\TAK-Easy-Server-backup-20261201.tar.gz'),
   };
   document.addEventListener('DOMContentLoaded', () => {
+    if (new URLSearchParams(location.search).has('clean')) return;
     const note = document.createElement('div');
     note.className = 'mock-note';
     note.textContent = `Preview (no server) · ${scenario}`;

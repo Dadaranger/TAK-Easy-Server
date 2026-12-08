@@ -43,8 +43,22 @@ Claude writes the code. Lei runs each gate test on a real Windows PC and phones.
 
 ### Progress
 
-- Phase 0 script written; not yet run on Windows.
-- Phase 1 engine written (`engine/`). CI checks it on Windows PowerShell 5.1 and 7 and runs the full server install on an Ubuntu 24.04 machine. The Windows-only parts (WSL, firewall, port forwarding) still need a real PC.
+All four phases are built. Each one still needs its gate test on real hardware.
+
+| Phase | Built | Tested automatically | Still needs |
+| --- | --- | --- | --- |
+| 0 | `phase0/Test-Feasibility.ps1` | Parses on Windows | A run on a real PC with a phone |
+| 1 | `engine/` | Windows PowerShell 5.1 and 7 (Pester, analyzer); full server install twice on Ubuntu 24.04 | A clean Windows PC: WSL, firewall, network path |
+| 2 | `app/` (Tauri 2) | Installer built on Windows in CI; every screen clicked through in a browser preview | A clean PC reaching a running server with no command line |
+| 3 | Connect a device, people, address repair | Users, connection packages, password change on Ubuntu 24.04 | ATAK, iTAK and WinTAK each connecting with what the app shows |
+| 4 | Backup and restore, update check, release workflow, user guide | Backup and restore on Ubuntu 24.04 | Three non-technical testers; a code-signing certificate |
+
+Things the gate tests should look at closely:
+
+- Whether ATAK accepts the connection package and enrolls for its certificate against the server's own certificate authority.
+- Whether iTAK's QR flow trusts the server's self-made certificate.
+- Mirrored networking versus port forwarding on Windows 10 and 11.
+- Restart and resume when setup has to turn on WSL.
 
 ## Risks
 
@@ -62,6 +76,6 @@ Claude writes the code. Lei runs each gate test on a real Windows PC and phones.
 
 | Decision | Recommendation | Needed by |
 | --- | --- | --- |
-| Desktop app framework | Tauri, with a native .NET app as the alternative | Start of Phase 1 |
+| Desktop app framework | Decided: Tauri 2 | Done |
 | WSL or native Windows | WSL, unless Phase 0 fails | End of Phase 0 |
-| Interface languages | English first, all text in translation files | Start of Phase 2 |
+| Interface languages | English only in the first release; other languages after 1.0 | After 1.0 |

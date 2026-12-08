@@ -2,67 +2,62 @@
 
 A Windows app that installs and runs a TAK server for a small response team, with no Linux and no command line.
 
-Download one installer, click through a setup wizard, and end with a running server and a QR code that connects the team's phones.
+Run one installer, click through a setup wizard, and connect the team's phones by scanning a QR code.
 
-> **Status: early development.** Phase 1, the install engine, works from PowerShell and is waiting for its first test on a real Windows PC. There is no graphical app yet. See [the plan](docs/development-plan.md).
+![Control panel](docs/images/panel-overview.png)
+
+> **Status: early release, not yet tested on real Windows PCs.** All four phases are built. Automated tests pass on Windows and on the same Ubuntu version the app runs inside WSL. The Windows-only steps (WSL, firewall, network path) and real phones still need hands-on testing. See [the plan](docs/development-plan.md).
+
+## What it does
+
+- **Setup wizard:** checks the PC, installs everything, sets the administrator password, and connects the first device. If Windows needs a restart for WSL, setup continues by itself afterwards.
+- **Connect devices:** ATAK by scanning a QR code, iTAK by scanning a QR code, WinTAK by a connection file. Each person gets their own username.
+- **Control panel:** start and stop, see who has connected, manage people, open the web map.
+- **Looks after itself:** warns when the PC's address changes and repairs it, backs up and restores, saves a diagnostic report, checks for updates, starts with Windows.
+- **Removes cleanly:** everything lives in one place and comes out with one button.
 
 ## Who it is for
 
 Small response teams that want their own TAK server for ATAK, iTAK and WinTAK, and do not have someone who can set up a Linux server.
 
+## Get it
+
+Download the setup file from [Releases](https://github.com/Dadaranger/TAK-Easy-Server/releases) and follow the [user guide](docs/user-guide.md).
+
+Until the first release is published, the latest installer is attached to each successful run of the **CI** workflow on the [Actions page](https://github.com/Dadaranger/TAK-Easy-Server/actions) (artifact **TAK-Easy-Server-installer**).
+
 ## How it works
 
-TAK Easy Server does not reimplement a TAK server. It bundles [OpenTAKServer](https://github.com/brian7704/OpenTAKServer), runs it in a private WSL environment on the same PC, and hides the database, certificate, firewall and service steps behind a wizard.
+TAK Easy Server does not reimplement a TAK server. It bundles [OpenTAKServer](https://github.com/brian7704/OpenTAKServer), runs it in a private WSL environment on the same PC, and hides the database, certificate, firewall and service steps behind the app.
 
 ```
 Windows PC
-├── TAK Easy Server app        setup wizard and control panel
+├── TAK Easy Server app        setup wizard and control panel (Tauri)
+├── Engine                     PowerShell: install, start, users, backups
 ├── Windows network path       firewall rules, path into WSL
-└── Private WSL environment    OpenTAKServer and its supporting services
+└── Private WSL environment    Ubuntu 24.04 with OpenTAKServer, PostgreSQL,
+                               RabbitMQ, nginx and MediaMTX
 
 Team devices (ATAK, iTAK, WinTAK) connect over the local network.
 ```
 
+Developers: see [building and developing](docs/building.md).
+
 ## Roadmap
 
-| Phase | What gets built | Done when |
+| Phase | What it covers | State |
 | --- | --- | --- |
-| 0. Feasibility test | A throwaway script that runs OpenTAKServer in WSL and exposes it to the local network | A phone on the same Wi-Fi connects with ATAK and appears on the server's map |
-| 1. Install engine | PC checks, WSL setup, server install, start, stop, logs, uninstall, from a command line | One command takes a clean Windows PC to a running server |
-| 2. Desktop app | Setup wizard and control panel on top of the engine | A clean PC reaches a running server with no command line |
-| 3. Device onboarding | QR codes, connection files, firewall and address handling | ATAK, iTAK and WinTAK each connect using only what the app shows |
-| 4. Release 1.0 | Updates, backup, uninstall, signed installer, user guide | Three non-technical testers install and connect a phone with no help |
+| 0. Feasibility test | Run OpenTAKServer in WSL and reach it from a phone | Script written; needs a real PC and phone |
+| 1. Install engine | Checks, WSL, install, start, stop, logs, uninstall | Built; server install tested in CI on Ubuntu 24.04 |
+| 2. Desktop app | Setup wizard and control panel | Built; installer built in CI |
+| 3. Device onboarding | People, QR codes, connection files, address changes | Built; packages tested in CI |
+| 4. Release 1.0 | Installer, backups, updates, guide, signing | Built; signing needs a certificate |
 
-After 1.0: federation with a larger TAK Server, remote access, more languages.
-
-## Try the install engine (Phase 1)
-
-The engine is the part the wizard will sit on. It works from PowerShell today and has not yet been run end to end on Windows, so expect rough edges.
-
-Open PowerShell **as administrator** in the repository folder:
-
-```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force
-.\engine\tes.ps1 check       # can this PC run it?
-.\engine\tes.ps1 install     # install (may ask for one restart, then run again)
-.\engine\tes.ps1 status      # addresses for the web page and devices
-```
-
-Other commands: `start`, `stop`, `logs`, `network` (repair the network path), `autostart on|off`, `uninstall`.
-
-After install, open the web page it shows, sign in as `administrator` / `password`, and change the password straight away.
-
-| Folder | What it holds |
-| --- | --- |
-| `engine/TakEasyServer` | PowerShell module: checks, install, start, stop, status, network, uninstall |
-| `engine/tes.ps1` | Command line over the module |
-| `engine/linux` | Scripts that run inside the WSL environment, and pinned upstream config files |
-| `tests` | Pester tests, run on Windows by GitHub Actions |
-| `phase0` | The original feasibility script |
+After 1.0: federation with a larger TAK Server, access from outside the local network, more languages.
 
 ## Credits
 
-TAK Easy Server is built on [OpenTAKServer](https://github.com/brian7704/OpenTAKServer) by Brian Wallen and contributors. This project is not affiliated with the TAK Product Center.
+TAK Easy Server is built on [OpenTAKServer](https://github.com/brian7704/OpenTAKServer) by Brian Wallen and contributors. QR codes are drawn with [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase (MIT). This project is not affiliated with the TAK Product Center.
 
 ## License
 

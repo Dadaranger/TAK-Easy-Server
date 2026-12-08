@@ -1,0 +1,88 @@
+name: Release
+
+# Push a tag such as v0.3.0 to build the Windows installer and publish a
+# GitHub release. The tag must match the version in app/src-tauri/tauri.conf.json.
+#
+# Code signing is optional. Add these repository secrets to sign the installer:
+#   WINDOWS_CERTIFICATE           the .pfx code-signing certificate, base64-encoded
+#   WINDOWS_CERTIFICATE_PASSWORD  its password
+# Without them the installer is unsigned and Windows SmartScreen warns about it.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne '${{ github.ref_name }}') { throw "Tag ${{ github.ref_name }} does not match app version $version." }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Build the installer
+        working-directory: app
+        run: |
+          npm ci
+          npx tauri build --bundles nsis
+
+      - name: Sign the installer
+        shell: pwsh
+        env:
+          CERT: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:CERT) { Write-Host 'No signing certificate configured; the installer stays unsigned.'; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | ForEach-Object {
+            & $signtool.FullName sign /f $pfx /p $env:CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Signing failed for $($_.Name)" }
+          }
+          Remove-Item $pfx
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem app/src-tauri/target/release/bundle/nsis/*.exe | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content app/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
+          Get-Content app/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem app/src-tauri/target/release/bundle/nsis/* -Include *.exe, SHA256SUMS.txt | ForEach-Object FullName
+          $notes = @"
+          Download the setup file below and run it. See the [user guide](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/user-guide.md).
+
+          Source code for this release, including the pinned OpenTAKServer version, is attached by GitHub below (GPL-3.0).
+          "@
+          gh release create '${{ github.ref_name }}' $files --title "TAK Easy Server ${{ github.ref_name }}" --notes $notes --prerelease
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TAK-Easy-Server-release
+          path: |
+            app/src-tauri/target/release/bundle/nsis/*.exe
+            app/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
