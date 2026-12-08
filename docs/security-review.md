@@ -1,8 +1,37 @@
-# Security review: TAK Easy Server 0.3.0
+# Security review: TAK Easy Server 0.3.0, with fixes in 0.4.0
 
 Review date: 8 December 2026 · Commit `cd963c5` · Method: source review of the whole repository plus a STRIDE threat model of the running system, with findings mapped to CWE and MITRE ATT&CK. Facts about OpenTAKServer 1.8.4 were checked in its source; facts about Windows in Microsoft's documentation.
 
-**Bottom line:** three high-severity issues should be fixed before anyone uses this on a real team network, and all three are small changes. Anyone on the same network can join the team's map without a password (F1). On Windows 11 the server is reachable on public Wi-Fi (F2). The server sits on the network with its default administrator password until the wizard's password step is finished (F3).
+**Bottom line:** the review found three high-severity issues: anyone on the network could join the team's map (F1), Windows 11 exposed the server on public Wi-Fi (F2), and the default administrator password was live on the network (F3). **Version 0.4.0 fixes all fifteen findings in code.** Two fixes still need a person: code signing needs a purchased certificate (F8), and the upstream CSRF question needs a report to the OpenTAKServer project (F15, local mitigation in place).
+
+## Status in 0.4.0
+
+| # | Finding | Severity | Status | Proof |
+| --- | --- | --- | --- | --- |
+| F1 | Unauthenticated TAK port 8088 | High | Fixed: listener never installed; port closed | CI: port 8088 refused, no service file |
+| F2 | Ports open on Public networks (Windows 11) | High | Fixed: Hyper-V rule limited to Private and Domain; falls back to port forwarding if Windows cannot limit it | Needs a check on a real PC |
+| F3 | Default administrator password | High | Fixed: random password before first start; app asks for a 12-character one | CI: `password` never signs in |
+| F4 | Web login over plain HTTP | Medium | Fixed: 8080 serves only `/tes/`; the rest redirects to HTTPS | CI: `/` and `/api` on 8080 return 301 |
+| F5 | Packages over HTTP, never expire | Medium | Fixed: links expire after 15 minutes; certificate fingerprint shown to compare. Residual: the download itself is still plain HTTP | CI: timer removes old packages |
+| F6 | No brute-force limits | Medium | Fixed: 10 sign-ins a minute per address, 20 enrollments a minute; administrator passwords need 12 characters | CI: rapid sign-ins get 429 |
+| F7 | Unencrypted backups, public CA password | Medium | Fixed: backups encrypted with a passphrase; each install has its own CA password; settings and CA folder owner-only | CI: backup is not readable without the passphrase |
+| F8 | Supply chain partly pinned | Medium | Fixed in code: every Python package hash-pinned; MediaMTX, web UI and Ubuntu image checked against pinned SHA-256; Actions pinned to commits; Dependabot. **Open: code signing needs a certificate** | CI: a wrong hash stops the install |
+| F9 | Root-run scripts staged in a user folder | Low | Fixed: staging, downloads, logs and state moved to an admin-only `%ProgramData%` folder. Residual: the WSL environment itself belongs to the Windows user who installed it (see below) | Pester: folder check |
+| F10 | Elevated tasks trust the engine's location | Low | Fixed: autostart and resume refuse targets a standard user can change | Pester: user-writable file refused |
+| F11 | Bridge accepts any command | Low | Fixed: commands and parameters allowlisted; dash-leading values refused; resume can start only this app | Rust unit tests in CI |
+| F12 | Personal data in diagnostics | Low | Fixed: server log included only when the person ticks the box | |
+| F13 | Restore trusts the backup | Low | Fixed: wrong passphrase or changed file refused before anything changes; only an allowlist of settings restored | CI: wrong passphrase, tampered file and non-backup all refused |
+| F14 | Self-signed certificate warnings | Info | Mitigated: fingerprint shown in the app and the connect dialog | |
+| F15 | Upstream CSRF settings | Info | Mitigated: session cookies set to SameSite=Strict and Secure. **Open: report upstream** ([draft](upstream-report-csrf.md)) | CI: cookie setting present |
+
+### Residual risks to accept or plan for
+
+- **The WSL environment belongs to the Windows user who installed it.** Any program running as that user can open a root shell in it (`wsl -d TakEasyServer -u root`); that is how WSL works, not a defect here. On a shared PC, install TAK Easy Server from a Windows account used only for it.
+- **The ATAK package still downloads over plain HTTP.** Short-lived links and the fingerprint check narrow the window; a full fix needs a channel the phone can authenticate before it trusts the server.
+- **Unsigned installer** until a code-signing certificate is bought (the release workflow signs automatically once the secrets are added).
+- **Account lockout** is rate limiting per network address, not per account. An attacker with many addresses on the same network could still guess slowly.
+
+The original findings follow, unchanged, as written for 0.3.0.
 
 ## Scope and system
 

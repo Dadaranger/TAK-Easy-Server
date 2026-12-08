@@ -37,7 +37,7 @@ The devices need their TAK app installed first: **ATAK-CIV** (Android, Play Stor
 
 **3. Install.** Setup downloads about 500 MB and installs everything. This usually takes 10 to 20 minutes. If WSL (Windows Subsystem for Linux) was off, Windows needs one restart; after you sign in again, the app reopens and carries on by itself.
 
-**4. Administrator.** The server starts with the well-known password `password`. Choose a new one. You use it to sign in to the web map as **administrator**.
+**4. Administrator.** Choose the administrator's password, at least 12 characters. You use it to sign in to the web map as **administrator**. Until you do, the account has a random password nobody knows.
 
 **5. First device.** Connect a phone straight away, or skip and do it later.
 
@@ -56,7 +56,7 @@ From the **Overview**, choose **Connect a device**, pick the app, then pick the 
 3. Open the file with ATAK.
 4. When ATAK asks, sign in with the person's username and password.
 
-No camera? Type the address shown under the code into the phone's browser, or choose **Save the file instead** and copy the file to the phone. In ATAK, use **Import** and pick the file.
+The code works for 15 minutes; make a new one if it runs out. No camera? Type the address shown under the code into the phone's browser, or choose **Save the file instead** and copy the file to the phone. In ATAK, use **Import** and pick the file.
 
 ### iPhone and iPad (iTAK)
 
@@ -72,7 +72,9 @@ Choose where to save the connection file, copy it to the laptop (for example wit
 
 ### What is in the connection file
 
-The file holds the server's name and address, the server's certificate so the device can trust it, and the username. It holds **no password**. The download link stops working when you choose **Use the new address** after an address change, or when the server is reinstalled.
+The file holds the server's name and address, the server's certificate so the device can trust it, and the username. It holds **no password**. The download link stops working after 15 minutes, and straight away if you choose **Use the new address** after an address change.
+
+Under **Check the server's certificate** the app shows the server's fingerprint, a long code of letter and number pairs. If a device or browser shows a fingerprint while connecting, it should match. The Overview shows the same code.
 
 ## Everyday use
 
@@ -99,8 +101,8 @@ If the PC gets a different address (for example on another Wi-Fi network), the a
 
 ![Maintenance](images/panel-maintenance.png)
 
-- **Save a backup** writes one file with people, devices, map data and certificates. Keep a copy somewhere other than this PC.
-- **Restore from a backup** replaces everything on the server with the backup's contents.
+- **Save a backup** writes one encrypted file with people, devices, map data and certificates. You choose a passphrase of at least 10 characters. **Without the passphrase the backup cannot be restored**, so store it somewhere other than the backup. Keep a copy of the backup off this PC.
+- **Restore from a backup** asks for the passphrase and replaces everything on the server with the backup's contents. A wrong passphrase or a damaged file is refused before anything changes.
 - **Check for updates** looks for a newer release. Nothing installs by itself: download the new setup file and run it. Your server and its data are kept.
 - **Repair the network** recreates the firewall rules and network path if devices on the same network cannot connect.
 - **Remove the server** deletes the server and all its data. WSL itself stays installed.
@@ -109,7 +111,7 @@ Uninstalling the app from Windows **Settings → Apps** asks whether to remove t
 
 ## Getting help
 
-Choose **Maintenance → Save a diagnostic report**. The zip holds logs, settings and check results, and no passwords. Open an issue on [GitHub](https://github.com/Dadaranger/TAK-Easy-Server/issues), describe what happened, and attach the report.
+Choose **Maintenance → Save a diagnostic report**. The zip holds setup logs, settings and check results, and no passwords. You can choose to add the server log, which helps with connection problems but names people, callsigns and device addresses. Open an issue on [GitHub](https://github.com/Dadaranger/TAK-Easy-Server/issues), describe what happened, and attach the report.
 
 ### Common problems
 
@@ -127,14 +129,17 @@ Choose **Maintenance → Save a diagnostic report**. The zip holds logs, setting
 | --- | --- |
 | The app | `C:\Program Files\TAK Easy Server` |
 | The server (a private Ubuntu environment in WSL named `TakEasyServer`) | `%LOCALAPPDATA%\TakEasyServer\distro` |
-| Settings and logs | `%LOCALAPPDATA%\TakEasyServer` |
-| Firewall rules | Named **TAK Easy Server**, for TCP ports 80, 443, 8080, 8088, 8089, 8443 and 8446, private and domain networks only |
+| Settings, logs and setup files | `%ProgramData%\TakEasyServer` (only administrators can change it) |
+| Firewall rules | Named **TAK Easy Server**, for TCP ports 80, 443, 8080, 8089, 8443 and 8446, private and domain networks only |
 | Start with Windows | A scheduled task named **TAK Easy Server** |
 
 On Windows 11 22H2 and newer, setup turns on WSL's mirrored networking in `%USERPROFILE%\.wslconfig`, which also applies to any other WSL environments on the PC. The previous file is saved next to it as `.wslconfig.takeasyserver-backup`.
 
 ## Security notes
 
-- The server is meant for a local network. Version 1 does not set up access from the internet.
-- Change the administrator password during setup, and give every person their own account.
-- Anyone on the same network can open the server's sign-in page, so use networks you control.
+- The server is meant for a local network. It is not reachable from Public networks, and version 1 does not set up access from the internet.
+- Every device signs in with its own username and password and gets its own certificate. There is no way in without an account.
+- Sign-in and enrollment are rate limited, and the web map is only served over HTTPS.
+- Anyone on the same network can still open the server's sign-in page, so use networks you control.
+- The server environment belongs to the Windows account that installed it. On a shared PC, install from a Windows account used only for TAK Easy Server.
+- The full security review is in [security-review.md](security-review.md).
