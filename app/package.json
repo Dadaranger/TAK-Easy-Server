@@ -1,7 +1,7 @@
 {
   "name": "tak-easy-server-app",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Desktop app for TAK Easy Server: setup wizard and control panel.",
   "license": "GPL-3.0",
   "scripts": {

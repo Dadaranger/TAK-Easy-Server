@@ -13,7 +13,7 @@ jobs:
     name: Engine checks (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Parse every script in Windows PowerShell 5.1
         shell: powershell
@@ -77,15 +77,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app/src-tauri
 
@@ -94,6 +94,9 @@ jobs:
         run: |
           node --check app.js
           node --check mock.js
+
+      - name: Test the engine bridge allowlist
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml --locked
 
       - name: Build the installer
         working-directory: app
@@ -131,7 +134,7 @@ jobs:
           if (Test-Path (Join-Path $dir 'engine\tes.ps1')) { throw 'Uninstall left the engine behind.' }
           Write-Host 'Install, run and uninstall: OK'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: TAK-Easy-Server-installer
           path: app/src-tauri/target/release/bundle/nsis/*.exe
@@ -141,7 +144,7 @@ jobs:
     name: Server scripts (shellcheck)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: shellcheck -S warning engine/linux/*.sh
 
   provision-ubuntu:
@@ -152,7 +155,7 @@ jobs:
     needs: linux-scripts
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Read pinned versions
         id: versions

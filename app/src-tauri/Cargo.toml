@@ -1,6 +1,6 @@
 [package]
 name = "tak-easy-server"
-version = "0.3.0"
+version = "0.4.0"
 description = "Setup wizard and control panel for TAK Easy Server"
 authors = ["TAK Easy Server contributors"]
 license = "GPL-3.0"

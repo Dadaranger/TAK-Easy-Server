@@ -14,23 +14,27 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: write  # to publish the release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check the tag matches the app version
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           $version = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne '${{ github.ref_name }}') { throw "Tag ${{ github.ref_name }} does not match app version $version." }
+          if ("v$version" -ne $env:TAG) { throw "Tag $env:TAG does not match app version $version." }
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -71,16 +75,18 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           $files = Get-ChildItem app/src-tauri/target/release/bundle/nsis/* -Include *.exe, SHA256SUMS.txt | ForEach-Object FullName
           $notes = @"
-          Download the setup file below and run it. See the [user guide](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/user-guide.md).
+          Download the setup file below and run it. See the [user guide](https://github.com/$env:REPO/blob/$env:TAG/docs/user-guide.md).
 
           Source code for this release, including the pinned OpenTAKServer version, is attached by GitHub below (GPL-3.0).
           "@
-          gh release create '${{ github.ref_name }}' $files --title "TAK Easy Server ${{ github.ref_name }}" --notes $notes --prerelease
+          gh release create $env:TAG $files --title "TAK Easy Server $env:TAG" --notes $notes --prerelease
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: TAK-Easy-Server-release
           path: |

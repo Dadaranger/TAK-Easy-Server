@@ -9,6 +9,8 @@
 //   TES-ERROR <json>   {"message": "..."}
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod validate;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -33,7 +35,12 @@ fn engine_script(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
+fn own_exe() -> String {
+    std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+}
+
 fn run_engine(app: &AppHandle, job: &str, args: &[String], input: Option<String>) -> Result<Value, String> {
+    validate::validate(args, &own_exe())?;
     let script = engine_script(app)?;
     let mut command = Command::new("powershell.exe");
     command
@@ -152,7 +159,7 @@ async fn engine(app: AppHandle, job: String, args: Vec<String>, input: Option<St
 
 #[tauri::command]
 fn app_info(app: AppHandle) -> Value {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = own_exe();
     let resumed = std::env::args().any(|a| a == "--resume");
     json!({
         "version": app.package_info().version.to_string(),

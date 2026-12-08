@@ -37,6 +37,7 @@
     { callsign: 'MEDIC-LAPTOP', user: 'medic.jones', platform: 'WinTAK-CIV', version: '5.3', lastSeen: new Date(Date.now() - 86400000).toISOString() },
   ];
 
+  const FINGERPRINT = '3F:A1:9C:0E:7B:22:D4:5A:91:6C:E0:38:B7:4F:12:AD:65:C9:0B:7E:F3:48:2D:A6:5E:71:C4:09:BB:3A:86:D2';
   async function engine({ job, args, input }) {
     const [command, value] = args;
     await wait(350);
@@ -70,6 +71,7 @@
         return status;
       }
       case 'set-password':
+        if (value === 'administrator' && (!input || input.length < 12)) throw 'The administrator password needs at least 12 characters.';
         if (!input || input.length < 8) throw 'Passwords need at least 8 characters.';
         if (value === 'administrator') status = { ...status, AdminPasswordSet: true };
         return { Username: value, Changed: true };
@@ -89,13 +91,21 @@
           Username: value, Address: status.Address, ServerName: status.ServerName,
           AtakUrl: `http://${status.Address}:8080/tes/Xr4pQ8nVd2LkT0aMw9ZbYc1e/${file}`,
           ItakQr: `${status.ServerName},${status.Address},8089,SSL`, FileName: file,
+          CaFingerprint: FINGERPRINT, ExpiresMinutes: 15,
           SavedPath: args.includes('-SaveTo') ? `${saveTo}\\${file}` : null,
         };
       }
       case 'repair-address': status = { ...status, AddressChanged: false, SavedAddress: status.Address }; return status;
       case 'logs': return { Lines: ['[2026-12-08 10:15:02] OpenTAKServer 1.8.4', '[2026-12-08 10:15:03] Starting in production mode', '[2026-12-08 10:21:44] ALPHA-1 connected from 192.168.1.61'] };
-      case 'update-check': return { Current: '0.3.0', Latest: 'v0.3.0', UpdateAvailable: false, Url: 'https://github.com/Dadaranger/TAK-Easy-Server/releases' };
-      case 'backup': return { Path: value, Bytes: 48234567 };
+      case 'update-check': return { Current: '0.4.0', Latest: 'v0.4.0', UpdateAvailable: false, Url: 'https://github.com/Dadaranger/TAK-Easy-Server/releases' };
+      case 'backup':
+        if (!input || input.length < 10) throw 'The backup passphrase needs at least 10 characters.';
+        return { Path: value, Bytes: 48234567 };
+      case 'restore':
+        if (input !== 'correct-horse-battery') throw 'Wrong passphrase, or this is not a TAK Easy Server backup.';
+        return status;
+      case 'diagnostics': return { Path: value };
+      case 'ca-info': return { Fingerprint: FINGERPRINT };
       case 'autostart': status = { ...status, Autostart: value === 'on' }; return { Autostart: value === 'on' };
       case 'uninstall': status = { Installed: false, Running: false, PendingInstall: false, ServerName: 'TAK Easy Server', AdminPasswordSet: false, Addresses: [] }; return { Removed: true };
       default: return {};
@@ -105,14 +115,14 @@
   window.TesMock = {
     real: false,
     invoke: async (command, args) => {
-      if (command === 'app_info') return { version: '0.3.0', exe: 'C:\\Program Files\\TAK Easy Server\\tak-easy-server.exe', resumed: false };
+      if (command === 'app_info') return { version: '0.4.0', exe: 'C:\\Program Files\\TAK Easy Server\\tak-easy-server.exe', resumed: false };
       try { return await engine(args); } catch (error) { throw String(error); }
     },
     listen: (_event, handler) => { listener = handler; return Promise.resolve(() => {}); },
     openUrl: async (url) => { window.open(url, '_blank'); },
     reveal: async () => {},
     save: async (options) => `C:\\Users\\Lei\\Documents\\${options.defaultPath}`,
-    open: async (options) => (options.directory ? 'C:\\Users\\Lei\\Desktop' : 'C:\\Users\\Lei\\Documents\\TAK-Easy-Server-backup-20261201.tar.gz'),
+    open: async (options) => (options.directory ? 'C:\\Users\\Lei\\Desktop' : 'C:\\Users\\Lei\\Documents\\TAK-Easy-Server-backup-20261201.tesbackup'),
   };
   document.addEventListener('DOMContentLoaded', () => {
     if (new URLSearchParams(location.search).has('clean')) return;
