@@ -62,11 +62,12 @@ jobs:
           .\engine\tes.ps1 check -Json
           .\engine\tes.ps1 addresses -Json
           .\engine\tes.ps1 status -Json
+          # Run as a separate process, the way the app does: machine lines go to stdout.
           $env:TES_MACHINE = '1'
-          $out = .\engine\tes.ps1 status
+          $out = powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\engine\tes.ps1 status
           $out
           if (-not ($out | Where-Object { $_ -like 'TES-RESULT *' })) { throw 'No TES-RESULT line in machine mode.' }
-          $out = .\engine\tes.ps1 users
+          $out = powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\engine\tes.ps1 users
           $out
           if (-not ($out | Where-Object { $_ -like 'TES-ERROR *' })) { throw 'Expected TES-ERROR when the server is not installed.' }
           $global:LASTEXITCODE = 0
@@ -74,7 +75,6 @@ jobs:
   app-windows:
     name: Desktop app installer (Windows)
     runs-on: windows-latest
-    needs: engine-windows
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -215,6 +215,7 @@ jobs:
           tar -tzf /tmp/tes-backup.tar.gz
           adm '{"action":"add-user","username":"bravo","password":"bravo-pass-1"}' | jq -e '.success'
           adm '{"action":"delete-user","username":"alpha"}' | jq -e '.success'
+          if bash ./restore.sh /etc/hostname; then echo "restore accepted a non-backup"; exit 1; fi
           bash ./restore.sh /tmp/tes-backup.tar.gz
           users=$(adm '{"action":"users"}')
           echo "$users"

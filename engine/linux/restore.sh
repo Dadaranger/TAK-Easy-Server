@@ -31,11 +31,22 @@ echo "TES-STEP Restoring the database"
 pg psql -qc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='ots' AND pid <> pg_backend_pid();" >/dev/null
 pg dropdb --if-exists ots
 pg createdb --owner=ots ots
-pg psql -d ots -qc 'CREATE EXTENSION IF NOT EXISTS postgis;'
-pg pg_restore --no-owner --role=ots --dbname=ots "$WORK/db.dump" || true
 pg psql -d ots -qc 'GRANT ALL ON SCHEMA public TO ots;'
-pg psql -d ots -qc 'GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO ots;'
-pg psql -d ots -qc 'GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO ots;'
+# Extensions need a superuser: create PostGIS here and leave it out of the
+# restore, which runs as the ots role so ots owns every restored object.
+pg psql -d ots -qc 'CREATE EXTENSION IF NOT EXISTS postgis;'
+# The postgres user cannot open files in this script's private folder, so
+# hand it a copy in a folder of its own.
+PGWORK="$(cd /tmp && sudo -u postgres mktemp -d)"
+trap 'rm -rf "$WORK"; sudo rm -rf "$PGWORK"' EXIT
+sudo install -o postgres -m 600 "$WORK/db.dump" "$PGWORK/db.dump"
+pg pg_restore --list "$PGWORK/db.dump" | grep -v -E ' EXTENSION | COMMENT - EXTENSION ' | sudo -u postgres tee "$PGWORK/restore.list" >/dev/null
+if ! pg pg_restore --no-owner --role=ots --exit-on-error --single-transaction \
+     --use-list="$PGWORK/restore.list" --dbname=ots "$PGWORK/db.dump" 2> "$WORK/restore.err"; then
+  cat "$WORK/restore.err" >&2
+  echo "TES-JSON {\"success\": false, \"error\": \"The database could not be restored. The server was left stopped; see the log.\"}"
+  exit 1
+fi
 
 echo "TES-STEP Restoring the server files"
 mkdir -p "$WORK/files"
