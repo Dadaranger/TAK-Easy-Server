@@ -20,6 +20,7 @@ $script:AutostartTaskName = 'TAK Easy Server'
 $script:ResumeTaskName = 'TAK Easy Server setup'
 $script:ServiceUser = 'ots'
 $script:Services = @('postgresql', 'rabbitmq-server', 'nginx', 'mediamtx', 'opentakserver', 'cot_parser', 'eud_handler', 'eud_handler_ssl')
+$script:CoreServices = @('postgresql', 'rabbitmq-server', 'nginx', 'opentakserver', 'eud_handler', 'eud_handler_ssl')
 
 # TCP ports devices and browsers use:
 #   80, 443, 8080  web interface        8443  Marti API (client certificates)
@@ -246,6 +247,7 @@ function Test-TesWslInstalled {
 }
 
 function Get-TesDistroNames {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return @() }
     $previous = $env:WSL_UTF8
     $env:WSL_UTF8 = '1'
     try {
@@ -555,10 +557,13 @@ function Get-TesStatus {
     if ($installed) {
         $running = $null -ne (Get-TesKeeperProcess)
         if ($running) {
-            foreach ($service in $script:Services) {
-                $services[$service] = ((Invoke-TesWsl -User 'root' -Command @('systemctl', 'is-active', $service) -AllowFailure) -join '').Trim()
+            # One call for all services: systemctl prints one state per line, in order.
+            $states = @(Invoke-TesWsl -User 'root' -Command (@('systemctl', 'is-active') + $script:Services) -AllowFailure)
+            for ($i = 0; $i -lt $script:Services.Count; $i++) {
+                $services[$script:Services[$i]] = $(if ($i -lt $states.Count) { ([string]$states[$i]).Trim() } else { 'unknown' })
             }
-            $running = -not ($services.Values | Where-Object { $_ -ne 'active' })
+            # cot_parser restarts once while RabbitMQ settles, so it does not decide Running.
+            $running = -not ($script:CoreServices | Where-Object { $services[$_] -ne 'active' })
             $versions = (Invoke-TesWsl -Command @('cat', "/home/$($script:ServiceUser)/ots/tes-installed.txt") -AllowFailure) -join '; '
         }
     }
