@@ -446,3 +446,5 @@ jobs:
           tail -n 200 ~/ots/logs/opentakserver.log || true
           sudo journalctl -u cot_parser --no-pager -n 60 || true
           sudo journalctl -u rabbitmq-server --no-pager -n 30 || true
+          sudo systemctl status epmd.socket epmd.service --no-pager || true
+          sudo tail -n 60 /var/log/rabbitmq/*.log || true
