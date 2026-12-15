@@ -2,7 +2,7 @@
 
 Review date: 8 December 2026 · Commit `cd963c5` · Method: source review of the whole repository plus a STRIDE threat model of the running system, with findings mapped to CWE and MITRE ATT&CK. Facts about OpenTAKServer 1.8.4 were checked in its source; facts about Windows in Microsoft's documentation.
 
-**Bottom line:** the review found three high-severity issues: anyone on the network could join the team's map (F1), Windows 11 exposed the server on public Wi-Fi (F2), and the default administrator password was live on the network (F3). **Version 0.4.0 fixes all fifteen findings in code.** Two fixes still need a person: code signing needs a purchased certificate (F8), and the upstream CSRF question needs a report to the OpenTAKServer project (F15, local mitigation in place).
+**Bottom line:** the review found three high-severity issues: anyone on the network could join the team's map (F1), Windows 11 exposed the server on public Wi-Fi (F2), and the default administrator password was live on the network (F3). **Version 0.4.0 fixes all fifteen findings in code**, and the later full test run found and fixed two more (F16, F17). Two fixes still need a person: code signing needs a purchased certificate (F8), and the upstream CSRF question needs a report to the OpenTAKServer project (F15, local mitigation in place).
 
 ## Status in 0.4.0
 
@@ -23,6 +23,10 @@ Review date: 8 December 2026 · Commit `cd963c5` · Method: source review of the
 | F13 | Restore trusts the backup | Low | Fixed: wrong passphrase or changed file refused before anything changes; only an allowlist of settings restored | CI: wrong passphrase, tampered file and non-backup all refused |
 | F14 | Self-signed certificate warnings | Info | Mitigated: fingerprint shown in the app and the connect dialog | |
 | F15 | Upstream CSRF settings | Info | Mitigated: session cookies set to SameSite=Strict and Secure. **Open: report upstream** ([draft](upstream-report-csrf.md)) | CI: cookie setting present |
+| F16 | MediaMTX, RabbitMQ, epmd and nginx stream fronts listened on all interfaces (found by the full test run) | Medium | Fixed: all bound to localhost; unused stream fronts removed | CI: listening-socket scan allows only the expected ports |
+| F17 | Web map missing security headers; nginx version shown (OWASP ZAP) | Medium | Fixed: CSP `frame-ancestors 'none'`, X-Frame-Options, HSTS, nosniff, Referrer-Policy, Permissions-Policy, COOP/CORP; `server_tokens off` | CI: ZAP baseline fails on any High or Medium finding |
+
+See [test-report.md](test-report.md) for the full test run.
 
 ### Residual risks to accept or plan for
 
