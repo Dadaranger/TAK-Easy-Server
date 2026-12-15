@@ -1,6 +1,6 @@
 # Test report: TAK Easy Server 0.4.x
 
-This report covers the full functional and security test run before first use with a real team.
+This report covers the full functional and security test run before first use with a real team. All five CI jobs passed on commit `483ff86` (run 49461754094).
 Every check below runs automatically in CI on each push to `main`, so a later change that breaks one of them shows up as a red build.
 
 ## Summary
@@ -14,7 +14,7 @@ Every check below runs automatically in CI on each push to `main`, so a later ch
 | Web and API need sign-in | Pass | Protected API endpoints return 401, 403 or a redirect to sign-in |
 | Only expected ports face the network | Pass | Listening-socket scan: everything else is bound to localhost |
 | TLS | Pass | TLS 1.0 and 1.1 refused on 443, 8443 and 8446; sslyze report kept as a build artifact |
-| Web scan (OWASP ZAP baseline) | Fixed, re-run pending | No High or Medium findings allowed; security headers and hidden server version checked |
+| Web scan (OWASP ZAP baseline) | Pass | No High or Medium findings except inline styles the UI needs (accepted); security headers and hidden server version checked |
 | Brute-force limits | Pass | Rapid sign-ins get 429 |
 | Backup and restore | Pass | Encrypted backup; wrong passphrase, tampered file and non-backup refused |
 | Dependencies and code | Pass | pip-audit, cargo-audit, npm audit and Semgrep; Python packages hash-pinned; downloads checked against SHA-256 |
