@@ -212,9 +212,10 @@ sudo cp "$UPSTREAM/rabbitmq.conf" /etc/rabbitmq/rabbitmq.conf
 sudo sed -i 's/^mqtt.listeners.tcp.default = 1883$/mqtt.listeners.tcp.default = 127.0.0.1:1883/' /etc/rabbitmq/rabbitmq.conf
 printf '\nlisteners.tcp.default = 127.0.0.1:5672\ndistribution.listener.interface = 127.0.0.1\n' | sudo tee -a /etc/rabbitmq/rabbitmq.conf >/dev/null
 sudo grep -q '^mqtt.listeners.tcp.default = 127.0.0.1:1883$' /etc/rabbitmq/rabbitmq.conf
+# RabbitMQ starts its own Erlang port mapper on loopback; the system-wide
+# epmd socket would listen on every interface, so it is switched off.
 echo 'ERL_EPMD_ADDRESS=127.0.0.1' | sudo tee /etc/rabbitmq/rabbitmq-env.conf >/dev/null
-sudo mkdir -p /etc/systemd/system/epmd.socket.d
-sudo cp "$HERE/systemd/epmd-local.conf" /etc/systemd/system/epmd.socket.d/tes.conf
+sudo rm -rf /etc/systemd/system/epmd.socket.d
 sudo rabbitmq-plugins enable --offline rabbitmq_mqtt rabbitmq_auth_backend_http >/dev/null
 
 step "Creating system services"
@@ -254,8 +255,9 @@ step "Starting services"
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet rabbitmq-server postgresql nginx mediamtx opentakserver cot_parser eud_handler_ssl tes-package-cleanup.timer
 sudo systemctl stop rabbitmq-server
-sudo systemctl stop epmd.service epmd.socket 2>/dev/null || true
-sudo systemctl start epmd.socket 2>/dev/null || true
+sudo systemctl disable --now epmd.socket epmd.service >/dev/null 2>&1 || true
+sudo systemctl mask epmd.socket epmd.service >/dev/null 2>&1 || true
+sudo pkill -x epmd || true
 sudo systemctl start rabbitmq-server
 sudo systemctl restart nginx mediamtx opentakserver
 sudo systemctl start tes-package-cleanup.timer

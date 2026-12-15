@@ -448,3 +448,4 @@ jobs:
           sudo journalctl -u rabbitmq-server --no-pager -n 30 || true
           sudo systemctl status epmd.socket epmd.service --no-pager || true
           sudo tail -n 60 /var/log/rabbitmq/*.log || true
+          sudo tail -n 40 /var/log/rabbitmq/rabbitmq-server.error.log || true
