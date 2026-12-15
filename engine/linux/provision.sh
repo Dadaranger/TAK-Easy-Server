@@ -159,6 +159,8 @@ sudo chown "$(id -un):$(id -gn)" "$OTS_DIR/mediamtx/mediamtx.yml"
 # Every MediaMTX listener on this machine only: the web map reaches video
 # through nginx on 443, and nothing else is opened in the firewall.
 sed -i -E 's/^([A-Za-z]+Address): :([0-9]+)$/\1: 127.0.0.1:\2/' "$OTS_DIR/mediamtx/mediamtx.yml"
+# Errors also go to the service log, so a failed start shows up in diagnostics.
+sed -i 's/^logDestinations: \[file\]$/logDestinations: [stdout, file]/' "$OTS_DIR/mediamtx/mediamtx.yml"
 if grep -qE '^[A-Za-z]+Address: :[0-9]+$' "$OTS_DIR/mediamtx/mediamtx.yml"; then
   echo "A MediaMTX listener is still open to the network." >&2
   exit 1

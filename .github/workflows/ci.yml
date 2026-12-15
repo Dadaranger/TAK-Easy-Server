@@ -230,10 +230,22 @@ jobs:
           done
           sudo ss -ltnp | grep -E ':(80|443|8080|8081|8088|8089|8443|8446) ' || true
           if [ -n "$missing" ]; then echo "::error::Ports not listening after 2 minutes:$missing"; exit 1; fi
-          for s in postgresql rabbitmq-server nginx mediamtx opentakserver eud_handler_ssl tes-package-cleanup.timer; do
-            echo "$s: $(systemctl is-active "$s")"
-            systemctl is-active --quiet "$s"
+          services="postgresql rabbitmq-server nginx mediamtx opentakserver eud_handler_ssl tes-package-cleanup.timer"
+          # A service may be between restarts right after provisioning; wait
+          # until all are up, then make sure they stay up (no restart loop).
+          for i in $(seq 1 20); do
+            down=""
+            for s in $services; do systemctl is-active --quiet "$s" || down="$down $s"; done
+            [ -z "$down" ] && break
+            sleep 3
           done
+          before=$(for s in $services; do systemctl show "$s" -p NRestarts --value; done | paste -sd' ')
+          sleep 20
+          after=$(for s in $services; do systemctl show "$s" -p NRestarts --value; done | paste -sd' ')
+          for s in $services; do echo "$s: $(systemctl is-active "$s") (restarts: $(systemctl show "$s" -p NRestarts --value))"; done
+          if [ -n "$down" ]; then echo "::error::Services not running after 1 minute:$down"; exit 1; fi
+          if [ "$before" != "$after" ]; then echo "::error::A service is restarting in a loop ($before -> $after)"; exit 1; fi
+          for s in $services; do systemctl is-active --quiet "$s"; done
           curl -skf https://localhost/ | grep -qi '<html'
           echo "Web page: OK"
 
@@ -449,6 +461,8 @@ jobs:
         if: always()
         run: |
           tail -n 200 ~/ots/logs/opentakserver.log || true
+          tail -n 60 ~/ots/mediamtx/mediamtx.log || true
+          sudo systemctl status mediamtx --no-pager || true
           sudo journalctl -u cot_parser --no-pager -n 60 || true
           sudo journalctl -u rabbitmq-server --no-pager -n 30 || true
           sudo systemctl status epmd.socket epmd.service --no-pager || true
