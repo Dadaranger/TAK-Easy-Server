@@ -27,7 +27,7 @@ Every check below runs automatically in CI on each push to `main`, so a later ch
 |---|---|---|
 | MediaMTX (video), RabbitMQ, its Erlang port mapper (epmd) and two nginx stream fronts listened on every network interface | Medium: services without TAK sign-in were reachable from the LAN | All bound to localhost; the unused stream fronts removed; CI fails if any extra port opens |
 | Restore reported success while the database restore failed | Medium: a team could believe it had recovered when it had not | Restore now stops on the first error and reports it; CI restores and checks the data |
-| Web map lacked anti-clickjacking, CSP, HSTS, nosniff and related headers, and showed the nginx version | Medium (ZAP) | Headers added to the HTTPS site; `server_tokens off` |
+| Web map lacked a Content-Security-Policy, anti-clickjacking, HSTS, nosniff and related headers, and showed the nginx version | Medium (ZAP) | Full CSP (scripts only from the server, map tiles only from the built-in map sources), plus the other headers; `server_tokens off`. Inline styles stay allowed because the UI library needs them |
 | Dependabot config had no cooldown (Semgrep) | Low: a freshly published malicious version could be proposed at once | 7-day cooldown |
 
 ## Not yet proven: needs a real Windows PC and phones
@@ -40,7 +40,7 @@ CI cannot run WSL or real TAK apps, so these need a person, about an hour in tot
 4. **Phones.** Add two people in the app. Connect one ATAK (Android) by QR package and one iTAK (iPhone) by QR. Each should see the other on the map. Send a chat message both ways.
 5. **WinTAK** on a second PC by data package (optional).
 6. **Remove a person** in the app: that phone should drop off within a minute and fail to reconnect.
-7. **Web map** at `https://<server>`: sign in as administrator, check the map shows both devices. Accept the certificate warning only after comparing the fingerprint with the one in the app.
+7. **Web map** at `https://<server>`: sign in as administrator, check the map shows both devices and that the OpenStreetMap, Google and ESRI base layers draw (the new security policy allows only those tile servers). Accept the certificate warning only after comparing the fingerprint with the one in the app.
 8. **Backup** to a USB stick, then **Restore** it, and check people and devices are still there.
 
 If any step fails, use **Diagnostics** in the app and send the file.
