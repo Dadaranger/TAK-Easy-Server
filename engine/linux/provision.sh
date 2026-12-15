@@ -214,7 +214,8 @@ printf '\nlisteners.tcp.default = 127.0.0.1:5672\ndistribution.listener.interfac
 sudo grep -q '^mqtt.listeners.tcp.default = 127.0.0.1:1883$' /etc/rabbitmq/rabbitmq.conf
 # RabbitMQ starts its own Erlang port mapper on loopback; the system-wide
 # epmd socket would listen on every interface, so it is switched off.
-echo 'ERL_EPMD_ADDRESS=127.0.0.1' | sudo tee /etc/rabbitmq/rabbitmq-env.conf >/dev/null
+# The node is named after localhost so it finds that port mapper on loopback.
+printf 'NODENAME=rabbit@localhost\nERL_EPMD_ADDRESS=127.0.0.1\n' | sudo tee /etc/rabbitmq/rabbitmq-env.conf >/dev/null
 sudo rm -rf /etc/systemd/system/epmd.socket.d
 sudo rabbitmq-plugins enable --offline rabbitmq_mqtt rabbitmq_auth_backend_http >/dev/null
 
