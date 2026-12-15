@@ -189,6 +189,7 @@ sudo mkdir -p /etc/nginx/streams-available /etc/nginx/streams-enabled /etc/nginx
 sudo rm -f /etc/nginx/sites-enabled/* /etc/nginx/streams-enabled/*
 sudo cp "$HERE/nginx/tes-limits.conf" /etc/nginx/conf.d/tes-limits.conf
 sudo cp "$HERE/nginx/tes-login.conf" /etc/nginx/snippets/tes-login.conf
+sudo cp "$HERE/nginx/tes-headers.conf" /etc/nginx/snippets/tes-headers.conf
 # Plain HTTP serves only connection packages (F4).
 sudo cp "$HERE/nginx/tes_http" /etc/nginx/sites-available/tes_http
 sudo ln -sf /etc/nginx/sites-available/tes_http /etc/nginx/sites-enabled/tes_http
@@ -197,9 +198,10 @@ for site in ots_https ots_certificate_enrollment; do
   sudo ln -sf "/etc/nginx/sites-available/$site" "/etc/nginx/sites-enabled/$site"
 done
 # Rate limits on web sign-in and certificate enrollment (F6).
-sudo sed -i '/server_name opentakserver_443;/a\        include snippets/tes-login.conf;' /etc/nginx/sites-available/ots_https
+sudo sed -i '/server_name opentakserver_443;/a\        include snippets/tes-login.conf;\n        include snippets/tes-headers.conf;' /etc/nginx/sites-available/ots_https
 sudo sed -i '/server_name opentakserver_8446;/a\    limit_req zone=tes_enroll burst=10 nodelay;' /etc/nginx/sites-available/ots_certificate_enrollment
 sudo grep -q 'tes-login.conf' /etc/nginx/sites-available/ots_https
+sudo grep -q 'tes-headers.conf' /etc/nginx/sites-available/ots_https
 sudo grep -q 'zone=tes_enroll' /etc/nginx/sites-available/ots_certificate_enrollment
 # The upstream TLS fronts for video (8322, 1936) and MQTT (8883) are not
 # enabled: the firewall does not open them, so they would only widen what
