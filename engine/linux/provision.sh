@@ -156,6 +156,13 @@ if [ ! -x "$OTS_DIR/mediamtx/mediamtx" ] || ! "$OTS_DIR/mediamtx/mediamtx" --ver
 fi
 fill "$UPSTREAM/mediamtx.yml" "$OTS_DIR/mediamtx/mediamtx.yml"
 sudo chown "$(id -un):$(id -gn)" "$OTS_DIR/mediamtx/mediamtx.yml"
+# Every MediaMTX listener on this machine only: the web map reaches video
+# through nginx on 443, and nothing else is opened in the firewall.
+sed -i -E 's/^([A-Za-z]+Address): :([0-9]+)$/\1: 127.0.0.1:\2/' "$OTS_DIR/mediamtx/mediamtx.yml"
+if grep -qE '^[A-Za-z]+Address: :[0-9]+$' "$OTS_DIR/mediamtx/mediamtx.yml"; then
+  echo "A MediaMTX listener is still open to the network." >&2
+  exit 1
+fi
 
 step "Installing the web interface $UI_VERSION"
 TMP="$(mktemp -d)"
@@ -194,14 +201,20 @@ sudo sed -i '/server_name opentakserver_443;/a\        include snippets/tes-logi
 sudo sed -i '/server_name opentakserver_8446;/a\    limit_req zone=tes_enroll burst=10 nodelay;' /etc/nginx/sites-available/ots_certificate_enrollment
 sudo grep -q 'tes-login.conf' /etc/nginx/sites-available/ots_https
 sudo grep -q 'zone=tes_enroll' /etc/nginx/sites-available/ots_certificate_enrollment
-for stream in rabbitmq mediamtx; do
-  fill "$UPSTREAM/nginx/$stream" "/etc/nginx/streams-available/$stream"
-  sudo ln -sf "/etc/nginx/streams-available/$stream" "/etc/nginx/streams-enabled/$stream"
-done
+# The upstream TLS fronts for video (8322, 1936) and MQTT (8883) are not
+# enabled: the firewall does not open them, so they would only widen what
+# listens on the network.
 sudo nginx -t
 
 step "Configuring RabbitMQ"
+# The message broker serves only this machine.
 sudo cp "$UPSTREAM/rabbitmq.conf" /etc/rabbitmq/rabbitmq.conf
+sudo sed -i 's/^mqtt.listeners.tcp.default = 1883$/mqtt.listeners.tcp.default = 127.0.0.1:1883/' /etc/rabbitmq/rabbitmq.conf
+printf '\nlisteners.tcp.default = 127.0.0.1:5672\ndistribution.listener.interface = 127.0.0.1\n' | sudo tee -a /etc/rabbitmq/rabbitmq.conf >/dev/null
+sudo grep -q '^mqtt.listeners.tcp.default = 127.0.0.1:1883$' /etc/rabbitmq/rabbitmq.conf
+echo 'ERL_EPMD_ADDRESS=127.0.0.1' | sudo tee /etc/rabbitmq/rabbitmq-env.conf >/dev/null
+sudo mkdir -p /etc/systemd/system/epmd.socket.d
+sudo cp "$HERE/systemd/epmd-local.conf" /etc/systemd/system/epmd.socket.d/tes.conf
 sudo rabbitmq-plugins enable --offline rabbitmq_mqtt rabbitmq_auth_backend_http >/dev/null
 
 step "Creating system services"
@@ -240,7 +253,10 @@ sudo cp "$HERE/systemd/tes-package-cleanup.service" "$HERE/systemd/tes-package-c
 step "Starting services"
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet rabbitmq-server postgresql nginx mediamtx opentakserver cot_parser eud_handler_ssl tes-package-cleanup.timer
-sudo systemctl restart rabbitmq-server
+sudo systemctl stop rabbitmq-server
+sudo systemctl stop epmd.service epmd.socket 2>/dev/null || true
+sudo systemctl start epmd.socket 2>/dev/null || true
+sudo systemctl start rabbitmq-server
 sudo systemctl restart nginx mediamtx opentakserver
 sudo systemctl start tes-package-cleanup.timer
 

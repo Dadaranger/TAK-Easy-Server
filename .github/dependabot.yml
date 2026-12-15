@@ -1,15 +1,23 @@
 # Keeps pinned dependencies current with reviewed pull requests (security review F8).
+# A cooldown waits a week after a release, so a compromised release is more
+# likely to be caught and pulled before it is proposed here.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /app/src-tauri
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: npm
     directory: /app
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
