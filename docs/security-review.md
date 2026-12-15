@@ -1,10 +1,10 @@
-# Security review: TAK Easy Server 0.3.0, with fixes in 0.4.0
+# Security review: TAK Easy Server 0.3.0, with fixes in 0.4.0 and 0.4.1
 
 Review date: 8 December 2026 · Commit `cd963c5` · Method: source review of the whole repository plus a STRIDE threat model of the running system, with findings mapped to CWE and MITRE ATT&CK. Facts about OpenTAKServer 1.8.4 were checked in its source; facts about Windows in Microsoft's documentation.
 
-**Bottom line:** the review found three high-severity issues: anyone on the network could join the team's map (F1), Windows 11 exposed the server on public Wi-Fi (F2), and the default administrator password was live on the network (F3). **Version 0.4.0 fixes all fifteen findings in code**, and the later full test run found and fixed two more (F16, F17). Two fixes still need a person: code signing needs a purchased certificate (F8), and the upstream CSRF question needs a report to the OpenTAKServer project (F15, local mitigation in place).
+**Bottom line:** the review found three high-severity issues: anyone on the network could join the team's map (F1), Windows 11 exposed the server on public Wi-Fi (F2), and the default administrator password was live on the network (F3). **Version 0.4.0 fixes all fifteen findings in code**, and the full test run for 0.4.1 found and fixed two more (F16, F17). Two fixes still need a person: code signing needs a purchased certificate (F8), and the upstream CSRF question needs a report to the OpenTAKServer project (F15, local mitigation in place).
 
-## Status in 0.4.0
+## Status in 0.4.1
 
 | # | Finding | Severity | Status | Proof |
 | --- | --- | --- | --- | --- |

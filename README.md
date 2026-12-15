@@ -43,6 +43,8 @@ Team devices (ATAK, iTAK, WinTAK) connect over the local network.
 
 Developers: see [building and developing](docs/building.md).
 
+Every change is tested automatically: a full server install, two simulated ATAK devices, refused access for wrong or removed users, a port scan, TLS checks and an OWASP ZAP web scan. See the [test report](docs/test-report.md) and [security review](docs/security-review.md).
+
 ## Roadmap
 
 | Phase | What it covers | State |
@@ -50,7 +52,7 @@ Developers: see [building and developing](docs/building.md).
 | 0. Feasibility test | Run OpenTAKServer in WSL and reach it from a phone | Script written; needs a real PC and phone |
 | 1. Install engine | Checks, WSL, install, start, stop, logs, uninstall | Built; server install tested in CI on Ubuntu 24.04 |
 | 2. Desktop app | Setup wizard and control panel | Built; installer built in CI |
-| 3. Device onboarding | People, QR codes, connection files, address changes | Built; packages tested in CI |
+| 3. Device onboarding | People, QR codes, connection files, address changes | Built; enrollment and device-to-device traffic tested in CI |
 | 4. Release 1.0 | Installer, backups, updates, guide, signing | Built; signing needs a certificate |
 
 After 1.0: federation with a larger TAK Server, access from outside the local network, more languages.

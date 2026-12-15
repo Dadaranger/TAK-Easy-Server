@@ -121,7 +121,8 @@ Choose **Maintenance → Save a diagnostic report**. The zip holds setup logs, s
 | It worked, then stopped after a restart | The PC's address probably changed. Look for the warning on the Overview. |
 | Guest or hotel Wi-Fi | Many guest networks stop devices talking to each other. Use your own router or a phone hotspot. |
 | Setup stopped with an error | Choose **Try again**. If it fails again, save a diagnostic report. |
-| The web map shows a certificate warning | Expected: the server uses its own certificate. Continue to the page. |
+| The web map shows a certificate warning | Expected: the server uses its own certificate. Compare the fingerprint in the warning with the one on the app's Overview, then continue. |
+| A map background stays blank | The web map only loads tiles from its built-in map sources (OpenStreetMap, Google, ESRI). A tile server you add yourself must be added to `img-src` in `/etc/nginx/snippets/tes-headers.conf` inside the server. |
 
 ## What gets installed where
 
@@ -139,7 +140,8 @@ On Windows 11 22H2 and newer, setup turns on WSL's mirrored networking in `%USER
 
 - The server is meant for a local network. It is not reachable from Public networks, and version 1 does not set up access from the internet.
 - Every device signs in with its own username and password and gets its own certificate. There is no way in without an account.
-- Sign-in and enrollment are rate limited, and the web map is only served over HTTPS.
+- Sign-in and enrollment are rate limited, and the web map is only served over HTTPS, with browser protections against clickjacking and injected scripts.
+- Only the six ports listed above face the network; the database, message queue and video service listen on the PC itself only.
 - Anyone on the same network can still open the server's sign-in page, so use networks you control.
 - The server environment belongs to the Windows account that installed it. On a shared PC, install from a Windows account used only for TAK Easy Server.
-- The full security review is in [security-review.md](security-review.md).
+- The full security review is in [security-review.md](security-review.md), and the latest test results in [test-report.md](test-report.md).

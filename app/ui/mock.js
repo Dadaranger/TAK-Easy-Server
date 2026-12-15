@@ -97,7 +97,7 @@
       }
       case 'repair-address': status = { ...status, AddressChanged: false, SavedAddress: status.Address }; return status;
       case 'logs': return { Lines: ['[2026-12-08 10:15:02] OpenTAKServer 1.8.4', '[2026-12-08 10:15:03] Starting in production mode', '[2026-12-08 10:21:44] ALPHA-1 connected from 192.168.1.61'] };
-      case 'update-check': return { Current: '0.4.0', Latest: 'v0.4.0', UpdateAvailable: false, Url: 'https://github.com/Dadaranger/TAK-Easy-Server/releases' };
+      case 'update-check': return { Current: '0.4.1', Latest: 'v0.4.1', UpdateAvailable: false, Url: 'https://github.com/Dadaranger/TAK-Easy-Server/releases' };
       case 'backup':
         if (!input || input.length < 10) throw 'The backup passphrase needs at least 10 characters.';
         return { Path: value, Bytes: 48234567 };
@@ -115,7 +115,7 @@
   window.TesMock = {
     real: false,
     invoke: async (command, args) => {
-      if (command === 'app_info') return { version: '0.4.0', exe: 'C:\\Program Files\\TAK Easy Server\\tak-easy-server.exe', resumed: false };
+      if (command === 'app_info') return { version: '0.4.1', exe: 'C:\\Program Files\\TAK Easy Server\\tak-easy-server.exe', resumed: false };
       try { return await engine(args); } catch (error) { throw String(error); }
     },
     listen: (_event, handler) => { listener = handler; return Promise.resolve(() => {}); },

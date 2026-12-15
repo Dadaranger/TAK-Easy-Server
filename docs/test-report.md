@@ -1,6 +1,6 @@
-# Test report: TAK Easy Server 0.4.x
+# Test report: TAK Easy Server 0.4.1
 
-This report covers the full functional and security test run before first use with a real team. All five CI jobs passed on commit `483ff86` (run 49461754094).
+This report covers the full functional and security test run before first use with a real team. Version 0.4.1 also takes the dependency updates Dependabot proposed (GitHub Actions checkout 7, setup-node 7, upload-artifact 7, Tauri CLI 2.13, serde 1.0.230).
 Every check below runs automatically in CI on each push to `main`, so a later change that breaks one of them shows up as a red build.
 
 ## Summary
@@ -60,4 +60,3 @@ For phones outside the local network you still need a VPN (for example Tailscale
 - **Code signing**: installers are unsigned until a code-signing certificate is added, so Windows SmartScreen will warn.
 - **Branch protection** on `main` is not set yet.
 - **Upstream CSRF report** for OpenTAKServer is drafted in [upstream-report-csrf.md](upstream-report-csrf.md), not yet filed.
-- **Dependabot PRs** waiting for review: three GitHub Actions major updates, `@tauri-apps/cli`, and `serde` (the last fixes a yanked-version warning).
