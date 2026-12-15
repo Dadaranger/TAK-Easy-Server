@@ -439,7 +439,10 @@ jobs:
           headers=$(curl -skI https://127.0.0.1/)
           echo "$headers"
           echo "$headers" | grep -qi '^x-frame-options: DENY'
-          echo "$headers" | grep -qi "^content-security-policy: frame-ancestors 'none'"
+          csp=$(echo "$headers" | grep -i '^content-security-policy:')
+          for d in "script-src 'self';" "frame-ancestors 'none';" "object-src 'none'" "default-src 'self';"; do
+            echo "$csp" | grep -qF "$d" || { echo "::error::CSP is missing: $d"; exit 1; }
+          done
           if echo "$headers" | grep -qi '^server: nginx/'; then echo "::error::nginx version is advertised"; exit 1; fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
